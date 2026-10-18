@@ -33,9 +33,16 @@ class ArmedState:
         self.armed = True
 
     def disarm(self) -> None:
+        # Fail-safe ordering: clear armed first, then abort every in-flight job.
         self.armed = False
-        for cb in self._callbacks:
-            cb()
+        # Snapshot so a callback registering another on_disarm can't mutate the
+        # list mid-iteration; run every callback even if some raise, so one bad
+        # abort hook can't leave other jobs un-aborted.
+        for cb in list(self._callbacks):
+            try:
+                cb()
+            except Exception:  # noqa: BLE001 - every hook must be tried
+                pass
 
     def on_disarm(self, cb: Callable[[], None]) -> None:
         self._callbacks.append(cb)

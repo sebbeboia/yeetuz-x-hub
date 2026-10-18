@@ -43,3 +43,21 @@ def test_require_armed_and_disarm_aborts():
     m.require_armed()  # no raise
     armed.disarm()
     assert aborted == [True]
+
+
+def test_disarm_runs_every_callback_even_if_one_raises():
+    m = DeviceManager()
+    armed = m.armed
+    ran = []
+
+    def boom():
+        ran.append("first")
+        raise RuntimeError("abort hook failed")
+
+    armed.on_disarm(boom)
+    armed.on_disarm(lambda: ran.append("second"))
+    armed.arm()
+    armed.disarm()
+    # the failing first hook must not skip the second, and armed must stay False
+    assert ran == ["first", "second"]
+    assert armed.armed is False
