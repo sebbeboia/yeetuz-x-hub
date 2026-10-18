@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=800, height=480, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <title>YEETUZ-X Hub</title>
+    <link rel="stylesheet" href="theme.css" />
+  </head>
+  <body>
+    <!-- Boot intro: boot.js plays it, then reveals #app -->
+    <div id="boot">
+      <div class="boot-brand">&#9648; YEETUZ-X<span class="caret">_</span></div>
+      <div class="boot-bar"><div class="boot-bar__fill" id="boot-fill"></div></div>
+      <div class="boot-log" id="boot-log"></div>
+    </div>
+
+    <!-- Dashboard shell — approved layout B @ 800x480 -->
+    <div id="app" aria-hidden="true">
+      <!-- Top bar: brand, ARMED toggle, clock, power -->
+      <header class="topbar">
+        <div class="brand">&#9648; YEETUZ-X</div>
+        <button
+          id="arm-toggle"
+          class="arm-toggle"
+          type="button"
+          aria-pressed="false"
+        >
+          DISARMED
+        </button>
+        <div class="topbar__spacer"></div>
+        <div class="clock" id="clock">--:--:--</div>
+        <div class="power" id="power">
+          <span class="power__src" id="power-src">WALL</span>
+          <span class="power__health" id="power-health">OK</span>
+        </div>
+      </header>
+
+      <!-- Left category rail: 6 big tap targets -->
+      <nav class="rail" id="rail" aria-label="Categories">
+        <button class="rail__item" type="button" data-category="wifi" aria-selected="false">
+          <span class="icon">&#9683;</span>WiFi
+        </button>
+        <button class="rail__item" type="button" data-category="subghz" aria-selected="false">
+          <span class="icon">&#9673;</span>Sub-GHz
+        </button>
+        <button class="rail__item" type="button" data-category="nfc" aria-selected="false">
+          <span class="icon">&#9635;</span>NFC/RFID
+        </button>
+        <button class="rail__item" type="button" data-category="hw" aria-selected="false">
+          <span class="icon">&#9881;</span>HW
+        </button>
+        <button class="rail__item" type="button" data-category="nett" aria-selected="false">
+          <span class="icon">&#9741;</span>Nett
+        </button>
+        <button class="rail__item" type="button" data-category="lab" aria-selected="false">
+          <span class="icon">&#9638;</span>LAB
+        </button>
+      </nav>
+
+      <!-- Center: live monitor + passive-scan summary -->
+      <main class="main">
+        <section class="panel">
+          <div class="panel__head">
+            <span>LIVE MONITOR</span>
+            <span id="link-state">connecting&#8230;</span>
+          </div>
+          <div id="live-monitor" aria-live="polite"></div>
+        </section>
+
+        <section id="passive-scan" aria-label="Passive scan summary">
+          <div class="stat">
+            <span class="stat__value" id="stat-aps">0</span>
+            <span class="stat__label">APs</span>
+          </div>
+          <div class="stat">
+            <span class="stat__value" id="stat-clients">0</span>
+            <span class="stat__label">Clients</span>
+          </div>
+          <div class="stat">
+            <span class="stat__value" id="stat-rf">0</span>
+            <span class="stat__label">RF / 60s</span>
+          </div>
+        </section>
+
+        <!-- Drill-down placeholder (real actions land in Plans 2-5) -->
+        <div id="drilldown" role="dialog" aria-modal="true" aria-hidden="true">
+          <div class="drill__head">
+            <span class="drill__title" id="drill-title">Category</span>
+            <button class="drill__close" id="drill-close" type="button" aria-label="Close">
+              &#10005;
+            </button>
+          </div>
+          <div class="drill__body" id="drill-body"></div>
+        </div>
+      </main>
+    </div>
+
+    <script src="app.js"></script>
+    <script src="boot.js"></script>
+  </body>
+</html>

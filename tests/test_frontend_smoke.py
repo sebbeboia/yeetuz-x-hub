@@ -1,0 +1,76 @@
+"""Task 9: frontend shell smoke test.
+
+Serves the real ``frontend/`` directory through ``create_app`` (StaticFiles,
+``html=True``) and asserts the dashboard shell is actually wired up: the page
+loads, carries the YEETUZ-X brand, pulls in ``theme.css`` + ``app.js``, exposes
+all six category-rail items, and contains the ``#live-monitor`` and
+``#passive-scan`` containers the WebSocket feed drives.
+
+This is a structural smoke test only — visual/touch correctness on the 5"
+screen is verified on the Pi in Task 10. It deliberately points ``frontend_dir``
+at the real directory so the shipped HTML (not a fixture) is what is checked.
+"""
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from backend.app import create_app
+from backend.devices.manager import DeviceManager
+from backend.devices.transport import FakeTransport
+from backend.models import DeviceKind, MonitorEvent, PowerStatus
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+# The six approved layout-B category rail items (verbatim labels).
+RAIL_ITEMS = ("WiFi", "Sub-GHz", "NFC/RFID", "HW", "Nett", "LAB")
+
+
+class _FakeMonitor:
+    async def tick(self) -> list[MonitorEvent]:
+        return []
+
+    def summary(self) -> dict:
+        return {"aps": 0, "clients": 0, "rf_hits_60s": 0}
+
+
+def _make_app():
+    manager = DeviceManager()
+    manager.register(DeviceKind.ESP, lambda: FakeTransport([]))
+    return create_app(
+        manager,
+        _FakeMonitor(),
+        lambda: PowerStatus(source="WALL", throttled=False, undervolt=False, flags=0),
+        tick_interval=0.01,
+        frontend_dir=FRONTEND_DIR,
+    )
+
+
+def _index_html() -> str:
+    with TestClient(_make_app(), base_url="http://localhost") as client:
+        resp = client.get("/")
+    assert resp.status_code == 200
+    return resp.text
+
+
+def test_index_served_and_branded():
+    html = _index_html()
+    assert "YEETUZ-X" in html
+
+
+def test_index_references_theme_and_app():
+    html = _index_html()
+    assert "theme.css" in html
+    assert "app.js" in html
+
+
+def test_index_has_six_rail_items():
+    html = _index_html()
+    for label in RAIL_ITEMS:
+        assert label in html, f"missing category rail item: {label}"
+
+
+def test_index_has_live_and_passive_containers():
+    html = _index_html()
+    assert 'id="live-monitor"' in html
+    assert 'id="passive-scan"' in html
