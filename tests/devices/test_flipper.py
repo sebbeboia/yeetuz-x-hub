@@ -1,5 +1,8 @@
+import time
+
 import pytest
 
+from backend.devices import flipper
 from backend.devices.flipper import FlipperAdapter
 from backend.devices.transport import FakeTransport, TransportGone
 
@@ -32,3 +35,38 @@ def test_transport_gone_is_reraised():
     t.die()
     with pytest.raises(TransportGone):
         FlipperAdapter(t).probe()
+
+
+def test_list_dir_skips_entry_with_empty_name():
+    t = FakeTransport([("storage list /ext", ["[F] 512", "[F] card.nfc 512"])])
+    assert FlipperAdapter(t).list_dir("/ext") == ["card.nfc"]
+
+
+class _EndlessTransport:
+    """Never goes silent: every read returns another line."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def write_line(self, s):
+        pass
+
+    def read_line(self, timeout):
+        self.reads += 1
+        return "noise"
+
+    def close(self):
+        pass
+
+    @property
+    def is_open(self):
+        return True
+
+
+def test_endless_stream_returns_within_total_bound(monkeypatch):
+    monkeypatch.setattr(flipper, "MAX_READ_SECONDS", 0.05)
+    t = _EndlessTransport()
+    start = time.monotonic()
+    assert FlipperAdapter(t).probe() is None
+    assert time.monotonic() - start < 1.0
+    assert t.reads > 0

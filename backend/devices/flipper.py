@@ -9,10 +9,12 @@ monitor layer marks the device DISCONNECTED.
 from __future__ import annotations
 
 import re
+import time
 
 from backend.devices.transport import Transport
 
 READ_TIMEOUT = 0.3  # seconds of silence that end a CLI response
+MAX_READ_SECONDS = 2.0  # total wall-clock cap on one response, even if lines keep coming
 
 _FW_LINE = re.compile(r"^fw:\s*(\S+)")
 _STORAGE_ENTRY = re.compile(r"^\[([DF])\] (.+)$")
@@ -51,11 +53,18 @@ class FlipperAdapter:
                 names.append(rest + "/")
             else:
                 name, _, size = rest.rpartition(" ")
-                names.append(name if size.isdigit() else rest)
+                name = name if size.isdigit() else rest
+                if not name:
+                    continue
+                names.append(name)
         return names
 
     def _read_response(self) -> list[str]:
         lines: list[str] = []
-        while (line := self._transport.read_line(READ_TIMEOUT)) is not None:
+        deadline = time.monotonic() + MAX_READ_SECONDS
+        while time.monotonic() < deadline:
+            line = self._transport.read_line(READ_TIMEOUT)
+            if line is None:
+                break
             lines.append(line)
         return lines
