@@ -62,3 +62,48 @@ def test_serial_exception_becomes_transport_gone(monkeypatch):
     t = _serial_transport_with(monkeypatch, [serial.SerialException("unplugged")])
     with pytest.raises(TransportGone):
         t.read_line(0.1)
+
+
+def test_fake_transport_rejects_embedded_newline():
+    t = FakeTransport([])
+    with pytest.raises(ValueError):
+        t.write_line("info\nstorage remove /x")
+
+
+def test_fake_transport_rejects_carriage_return_and_nul():
+    t = FakeTransport([])
+    with pytest.raises(ValueError):
+        t.write_line("info\rx")
+    with pytest.raises(ValueError):
+        t.write_line("info\x00x")
+
+
+def test_fake_transport_writes_normal_line():
+    t = FakeTransport([("info device", ["fw: 1.0"])])
+    t.write_line("info device")
+    assert t.read_line(0.1) == "fw: 1.0"
+
+
+def test_serial_transport_rejects_embedded_newline(monkeypatch):
+    t = _serial_transport_with(monkeypatch, [])
+    with pytest.raises(ValueError):
+        t.write_line("info\nstorage remove /x")
+
+
+def test_serial_transport_rejects_nul(monkeypatch):
+    t = _serial_transport_with(monkeypatch, [])
+    with pytest.raises(ValueError):
+        t.write_line("info\x00")
+
+
+def test_serial_transport_writes_normal_line(monkeypatch):
+    import serial
+
+    written = []
+    stub = _StubSerial([])
+    stub.write = lambda data: written.append(data) or len(data)
+    monkeypatch.setattr(serial, "Serial", lambda **kwargs: stub)
+    from backend.devices.transport import SerialTransport
+
+    SerialTransport("/dev/fake").write_line("info device")
+    assert written == [b"info device\n"]

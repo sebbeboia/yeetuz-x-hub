@@ -25,7 +25,7 @@ class FlipperAdapter:
         self._transport = transport
 
     def probe(self) -> str | None:
-        self._transport.write_line("\r")
+        self._transport.write_line("")  # bare enter wakes the CLI prompt
         for line in self._read_response():
             match = _FW_LINE.match(line)
             if match:
@@ -42,6 +42,8 @@ class FlipperAdapter:
         return info
 
     def list_dir(self, path: str) -> list[str]:
+        if not re.fullmatch(r"/[A-Za-z0-9_./ -]*", path) or ".." in path:
+            raise ValueError("invalid flipper path")
         self._transport.write_line(f"storage list {path}")
         names: list[str] = []
         for line in self._read_response():

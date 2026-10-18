@@ -8,6 +8,15 @@ from collections import deque
 from typing import Protocol
 
 
+_CONTROL_CHARS = ("\r", "\n", "\x00")
+
+
+def _reject_control(s: str) -> None:
+    """Refuse a command line that would be split or truncated on the wire."""
+    if any(c in s for c in _CONTROL_CHARS):
+        raise ValueError("embedded control character in command line")
+
+
 class TransportGone(Exception):
     """Raised when the underlying device has disappeared (e.g. unplugged)."""
 
@@ -37,6 +46,7 @@ class SerialTransport:
             raise TransportGone(str(exc)) from exc
 
     def write_line(self, s: str) -> None:
+        _reject_control(s)
         try:
             self._ser.write((s + "\n").encode("utf-8"))
         except self._serial_error as exc:
@@ -77,6 +87,7 @@ class FakeTransport:
                 self._pending.extend(lines)
 
     def write_line(self, s: str) -> None:
+        _reject_control(s)
         self._check_alive()
         for trigger, lines in self._script:
             if trigger == s and trigger != "":

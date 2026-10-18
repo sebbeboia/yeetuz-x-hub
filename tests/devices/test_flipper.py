@@ -70,3 +70,20 @@ def test_endless_stream_returns_within_total_bound(monkeypatch):
     assert FlipperAdapter(t).probe() is None
     assert time.monotonic() - start < 1.0
     assert t.reads > 0
+
+
+def test_list_dir_happy_path_unchanged():
+    t = FakeTransport([("storage list /ext/nfc", ["[D] saved", "[F] card.nfc 512"])])
+    assert FlipperAdapter(t).list_dir("/ext/nfc") == ["saved/", "card.nfc"]
+
+
+def test_list_dir_rejects_embedded_newline_path():
+    t = FakeTransport([])
+    with pytest.raises(ValueError):
+        FlipperAdapter(t).list_dir("/ext\nstorage remove /x")
+
+
+def test_list_dir_rejects_parent_traversal():
+    t = FakeTransport([])
+    with pytest.raises(ValueError):
+        FlipperAdapter(t).list_dir("/ext/../secret")
