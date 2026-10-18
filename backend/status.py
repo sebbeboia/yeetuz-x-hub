@@ -1,6 +1,7 @@
 import re
 import subprocess
 from collections.abc import Callable
+from typing import Literal
 
 from backend.models import PowerStatus
 
@@ -28,7 +29,7 @@ def _vcgencmd_throttled() -> int:
 
 def read_power(
     get_throttled: Callable[[], int] = _vcgencmd_throttled,
-    source: str = "WALL",
+    source: Literal["WALL", "PACK"] = "WALL",
 ) -> PowerStatus:
     flags = get_throttled()
     return PowerStatus(
