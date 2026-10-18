@@ -57,3 +57,34 @@ def test_save_action_log_appends_one_json_line_per_call(tmp_path):
     assert len(lines) == 2
     assert json.loads(lines[0]) == {"job": "deauth", "result": "ok"}
     assert json.loads(lines[1]) == {"job": "beacon", "result": "fail"}
+
+
+def test_creds_log_is_owner_only(tmp_path):
+    out = save_wifi_loot(["u:p"], "net", base=tmp_path)
+    assert oct((out / "creds.log").stat().st_mode & 0o777) == "0o600"
+
+
+def test_capture_dir_and_wifi_dir_are_owner_only(tmp_path):
+    out = save_wifi_loot(["u:p"], "net", base=tmp_path)
+    assert oct(out.stat().st_mode & 0o777) == "0o700"
+    assert oct((tmp_path / "wifi").stat().st_mode & 0o777) == "0o700"
+
+
+def test_actions_log_is_owner_only(tmp_path):
+    p = save_action_log({"job": "x"}, base=tmp_path)
+    assert oct(p.stat().st_mode & 0o777) == "0o600"
+
+
+def test_embedded_newlines_do_not_split_cred_entries(tmp_path):
+    out = save_wifi_loot(["a:1\nINJECT", "b:2\r\nc", "d:\x0b4"], "net", base=tmp_path)
+    text = (out / "creds.log").read_text()
+    assert text == "a:1 INJECT\nb:2  c\nd: 4\n"
+    assert len(text.splitlines()) == 3
+
+
+def test_non_serializable_action_entry_raises_and_writes_nothing(tmp_path):
+    import pytest
+
+    with pytest.raises(TypeError):
+        save_action_log({"job": object()}, base=tmp_path)
+    assert not (tmp_path / "wifi" / "actions.log").exists()
