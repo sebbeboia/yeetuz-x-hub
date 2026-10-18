@@ -1,0 +1,13 @@
+[project]
+name = "yeetuz-x-hub"
+version = "0.1.0"
+description = "YEETUZ-X Hub: Raspberry Pi pentest console"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pyserial",
+    "pytest",
+    "pytest-asyncio",
+    "httpx",
+]
