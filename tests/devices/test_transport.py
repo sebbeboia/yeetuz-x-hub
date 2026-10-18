@@ -25,6 +25,7 @@ class _StubSerial:
         self.chunks = list(chunks)
         self.timeout = None
         self.is_open = True
+        self.resets = 0
 
     def readline(self):
         item = self.chunks.pop(0) if self.chunks else b""
@@ -34,6 +35,9 @@ class _StubSerial:
 
     def write(self, data):
         return len(data)
+
+    def reset_input_buffer(self):
+        self.resets += 1
 
     def close(self):
         self.is_open = False
@@ -107,3 +111,24 @@ def test_serial_transport_writes_normal_line(monkeypatch):
 
     SerialTransport("/dev/fake").write_line("info device")
     assert written == [b"info device\n"]
+
+
+def test_fake_transport_reset_input_empties_pending():
+    t = FakeTransport([("", ["stale 1", "stale 2"])])
+    t.reset_input()
+    assert t.read_line(0.1) is None
+
+
+def test_serial_transport_reset_input_clears_buffer_and_device(monkeypatch):
+    import serial
+
+    stub = _StubSerial([b"partial"])
+    monkeypatch.setattr(serial, "Serial", lambda **kwargs: stub)
+    from backend.devices.transport import SerialTransport
+
+    t = SerialTransport("/dev/fake")
+    assert t.read_line(0.1) is None  # leaves "partial" buffered
+    t.reset_input()
+    assert stub.resets == 1
+    assert t._buf == b""
+    assert t.read_line(0.1) is None

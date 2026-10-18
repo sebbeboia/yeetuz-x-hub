@@ -26,7 +26,10 @@ class FlipperAdapter:
 
     def probe(self) -> str | None:
         self._transport.write_line("")  # bare enter wakes the CLI prompt
-        for line in self._read_response():
+        lines, truncated = self._read_response()
+        if truncated:
+            return None
+        for line in lines:
             match = _FW_LINE.match(line)
             if match:
                 return match.group(1)
@@ -35,7 +38,10 @@ class FlipperAdapter:
     def info(self) -> dict[str, str]:
         self._transport.write_line("info device")
         info: dict[str, str] = {}
-        for line in self._read_response():
+        lines, truncated = self._read_response()
+        if truncated:
+            return {}
+        for line in lines:
             key, sep, value = line.partition(":")
             if sep:
                 info[key.strip()] = value.strip()
@@ -46,7 +52,10 @@ class FlipperAdapter:
             raise ValueError("invalid flipper path")
         self._transport.write_line(f"storage list {path}")
         names: list[str] = []
-        for line in self._read_response():
+        lines, truncated = self._read_response()
+        if truncated:
+            return []
+        for line in lines:
             match = _STORAGE_ENTRY.match(line)
             if not match:
                 continue
@@ -61,12 +70,20 @@ class FlipperAdapter:
                 names.append(name)
         return names
 
-    def _read_response(self) -> list[str]:
+    def _read_response(self) -> tuple[list[str], bool]:
+        """Return (lines, truncated). truncated means the total deadline hit mid-stream."""
         lines: list[str] = []
         deadline = time.monotonic() + MAX_READ_SECONDS
         while time.monotonic() < deadline:
             line = self._transport.read_line(READ_TIMEOUT)
             if line is None:
-                break
+                return lines, False
             lines.append(line)
-        return lines
+        self._resync(deadline=time.monotonic() + MAX_READ_SECONDS)
+        return lines, True
+
+    def _resync(self, deadline: float) -> None:
+        """Drop leftover output so it cannot be attributed to the next command."""
+        self._transport.reset_input()
+        while time.monotonic() < deadline and self._transport.read_line(READ_TIMEOUT) is not None:
+            pass

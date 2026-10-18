@@ -28,6 +28,10 @@ class Transport(Protocol):
         """Return the next line, or None if nothing arrives within timeout."""
         ...
 
+    def reset_input(self) -> None:
+        """Discard any buffered or pending input so the next read starts clean."""
+        ...
+
     def close(self) -> None: ...
 
     @property
@@ -51,6 +55,13 @@ class SerialTransport:
             self._ser.write((s + "\n").encode("utf-8"))
         except self._serial_error as exc:
             raise TransportGone(str(exc)) from exc
+
+    def reset_input(self) -> None:
+        try:
+            self._ser.reset_input_buffer()
+        except self._serial_error as exc:
+            raise TransportGone(str(exc)) from exc
+        self._buf = b""
 
     def read_line(self, timeout: float) -> str | None:
         try:
@@ -96,6 +107,10 @@ class FakeTransport:
     def read_line(self, timeout: float) -> str | None:
         self._check_alive()
         return self._pending.popleft() if self._pending else None
+
+    def reset_input(self) -> None:
+        self._check_alive()
+        self._pending.clear()
 
     def close(self) -> None:
         self._open = False

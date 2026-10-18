@@ -47,6 +47,7 @@ class _EndlessTransport:
 
     def __init__(self):
         self.reads = 0
+        self.resets = 0
 
     def write_line(self, s):
         pass
@@ -54,6 +55,9 @@ class _EndlessTransport:
     def read_line(self, timeout):
         self.reads += 1
         return "noise"
+
+    def reset_input(self):
+        self.resets += 1
 
     def close(self):
         pass
@@ -70,6 +74,27 @@ def test_endless_stream_returns_within_total_bound(monkeypatch):
     assert FlipperAdapter(t).probe() is None
     assert time.monotonic() - start < 1.0
     assert t.reads > 0
+
+
+def test_truncated_probe_resyncs_transport(monkeypatch):
+    monkeypatch.setattr(flipper, "MAX_READ_SECONDS", 0.05)
+    t = _EndlessTransport()
+    assert FlipperAdapter(t).probe() is None
+    assert t.resets == 1
+
+
+def test_truncated_info_returns_empty_and_resyncs(monkeypatch):
+    monkeypatch.setattr(flipper, "MAX_READ_SECONDS", 0.05)
+    t = _EndlessTransport()
+    assert FlipperAdapter(t).info() == {}
+    assert t.resets == 1
+
+
+def test_truncated_list_dir_returns_empty_and_resyncs(monkeypatch):
+    monkeypatch.setattr(flipper, "MAX_READ_SECONDS", 0.05)
+    t = _EndlessTransport()
+    assert FlipperAdapter(t).list_dir("/ext") == []
+    assert t.resets == 1
 
 
 def test_list_dir_happy_path_unchanged():
