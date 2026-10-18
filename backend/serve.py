@@ -40,9 +40,12 @@ def _register_serial(
 ) -> Transport | None:
     """Open one serial transport and register ``kind`` with it.
 
-    The same transport instance is shared with the device's adapter. If the
-    device is absent the factory raises TransportGone, the manager records it
-    DISCONNECTED, and None is returned (the adapter is then never polled).
+    The same transport instance is shared with the device's adapter. A
+    SerialTransport defers/​tolerates a failed open, so a satellite absent at
+    boot does not crash startup: it constructs (not open), the manager records
+    it DISCONNECTED, and the monitor's recovery pass later calls reopen() on
+    this same transport when the device is attached. The transport is always
+    returned (never None) so the adapter keeps one stable handle across replugs.
     """
     holder: dict[str, Transport] = {}
 

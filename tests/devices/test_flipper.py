@@ -17,7 +17,10 @@ def test_list_dir_parses_entries():
     assert FlipperAdapter(t).list_dir("/ext/nfc") == ["saved/", "card.nfc"]
 
 
-def test_timeout_marks_unavailable():
+def test_probe_returns_none_when_silent():
+    # A silent device yields None from probe() (NO TransportGone). The
+    # READY->UNAVAILABLE transition this drives is covered at the monitor level
+    # (tests/test_monitor.py), which is where device state actually changes.
     t = FakeTransport([])  # never answers
     assert FlipperAdapter(t).probe() is None
 

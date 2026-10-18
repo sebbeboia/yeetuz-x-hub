@@ -1,3 +1,4 @@
+from backend.devices.esp import EspAdapter
 from backend.devices.manager import DeviceManager
 from backend.devices.transport import FakeTransport, TransportGone
 from backend.models import ApSighting, DeviceKind, DeviceState
@@ -10,11 +11,19 @@ def fake_ready_factory() -> FakeTransport:
 
 
 class StubEsp:
-    """Minimal ESP adapter stand-in: scan() yields a fixed list of sightings."""
+    """Minimal ESP adapter stand-in: probe() reports liveness, scan() sightings."""
 
-    def __init__(self, aps: list[ApSighting] | None = None) -> None:
+    def __init__(
+        self, aps: list[ApSighting] | None = None, firmware: str | None = "esp8266-pentool"
+    ) -> None:
         self._aps = aps or []
+        self._firmware = firmware
         self.scans = 0
+        self.probes = 0
+
+    def probe(self) -> str | None:
+        self.probes += 1
+        return self._firmware
 
     def scan(self) -> list[ApSighting]:
         self.scans += 1
@@ -34,14 +43,20 @@ class StubFlipper:
 
 
 class DyingEsp:
-    """ESP stand-in whose scan() mimics a mid-sweep unplug."""
+    """ESP stand-in whose probe() mimics a mid-sweep unplug."""
+
+    def probe(self) -> str | None:
+        raise TransportGone("esp vanished")
 
     def scan(self) -> list[ApSighting]:
         raise TransportGone("esp vanished")
 
 
 class FaultyEsp:
-    """ESP stand-in whose scan() raises a generic (non-TransportGone) fault."""
+    """ESP stand-in that is alive (probe ok) but whose scan() raises a generic fault."""
+
+    def probe(self) -> str | None:
+        return "esp8266-pentool"
 
     def scan(self) -> list[ApSighting]:
         raise ValueError("garbled frame")
@@ -131,3 +146,100 @@ async def test_summary_before_any_tick_is_zeroed():
         "clients": 0,
         "rf_hits_60s": 0,
     }
+
+
+# --- FIX 2: present-but-silent -> UNAVAILABLE (via probe liveness) ----------
+
+
+class SilentableEsp:
+    """ESP stand-in whose probe() answer is toggled to simulate going silent."""
+
+    def __init__(self, answer: str | None = None) -> None:
+        self.answer = answer  # None => silent (no response, no TransportGone)
+        self.scans = 0
+
+    def probe(self) -> str | None:
+        return self.answer
+
+    def scan(self) -> list[ApSighting]:
+        self.scans += 1
+        return []
+
+
+async def test_ready_device_goes_unavailable_on_silent_probe():
+    # A probe() that returns None (silent, not TransportGone) means present but
+    # not answering: the device becomes UNAVAILABLE and is NOT scanned noisily.
+    m = _manager(DeviceKind.ESP)
+    esp = SilentableEsp(answer=None)
+    events = await LiveMonitor(m, esp, StubFlipper()).tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.UNAVAILABLE
+    assert any(
+        e.source is DeviceKind.ESP and e.kind == "link" and e.label == "no response"
+        for e in events
+    )
+    assert esp.scans == 0  # silent device is not polled for a full scan
+
+
+async def test_unavailable_device_recovers_to_ready_when_probe_answers():
+    m = _manager(DeviceKind.ESP)
+    esp = SilentableEsp(answer=None)
+    monitor = LiveMonitor(m, esp, StubFlipper())
+    await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.UNAVAILABLE
+    # Device answers again on the next sweep -> back to READY, recovery surfaced.
+    esp.answer = "esp8266-pentool"
+    events = await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+    assert any(
+        e.source is DeviceKind.ESP and e.kind == "link" and e.label == "connected"
+        for e in events
+    )
+
+
+async def test_empty_scan_does_not_mark_unavailable():
+    # An empty scan (no APs) with a live probe is valid -> device stays READY.
+    m = _manager(DeviceKind.ESP)
+    esp = StubEsp(aps=[])  # probe answers, scan returns []
+    await LiveMonitor(m, esp, StubFlipper()).tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+
+
+# --- FIX 1: automatic reconnect / re-probe ----------------------------------
+
+
+async def test_dead_at_boot_device_reconnects_on_tick():
+    # A satellite absent at boot registers DISCONNECTED and stays so until it is
+    # attached; a later tick then reopens it in place to READY.
+    m = DeviceManager()
+    t = FakeTransport([("ping", ["PONG"]), ("scan", ["OK"])], dead=True)
+    m.register(DeviceKind.ESP, lambda: t)
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+    monitor = LiveMonitor(m, EspAdapter(t), StubFlipper())
+
+    await monitor.tick()  # still absent -> cannot reconnect
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+
+    t.make_available()  # device plugged in
+    await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+
+
+async def test_ready_device_gone_then_reconnects():
+    # READY -> TransportGone mid-sweep -> DISCONNECTED; after replug a later tick
+    # reopens the SAME transport the adapter holds and returns it to READY.
+    m = DeviceManager()
+    t = FakeTransport([("ping", ["PONG"]), ("scan", ["OK"])])
+    m.register(DeviceKind.ESP, lambda: t)
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+    monitor = LiveMonitor(m, EspAdapter(t), StubFlipper())
+
+    await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+
+    t.die()  # unplugged mid-session
+    await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+
+    t.make_available()  # replugged
+    await monitor.tick()
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY

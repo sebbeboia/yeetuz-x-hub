@@ -80,6 +80,46 @@ def test_stale_lease_cannot_release_new_owner():
     assert m.status(DeviceKind.ESP).state is DeviceState.READY
 
 
+def test_acquire_refuses_disconnected_device():
+    # A DISCONNECTED/UNAVAILABLE device must never be marked BUSY.
+    m = DeviceManager()
+
+    def dead_factory() -> FakeTransport:
+        from backend.devices.transport import TransportGone
+
+        raise TransportGone("absent")
+
+    m.register(DeviceKind.ESP, dead_factory)
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+    with pytest.raises(DeviceBusy):
+        m.acquire(DeviceKind.ESP, "scan")
+    # State is unchanged by the refused acquire.
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+
+
+def test_register_absent_transport_is_disconnected_then_reconnects():
+    # A transport that constructs but cannot open yet (device absent at boot)
+    # registers DISCONNECTED (not a crash); reconnect() reopens it to READY.
+    m = DeviceManager()
+    t = FakeTransport([], dead=True)
+    m.register(DeviceKind.ESP, lambda: t)
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+
+    assert m.reconnect(DeviceKind.ESP) is False  # still absent
+    assert m.status(DeviceKind.ESP).state is DeviceState.DISCONNECTED
+
+    t.make_available()
+    assert m.reconnect(DeviceKind.ESP) is True
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+
+
+def test_reconnect_is_noop_when_not_disconnected():
+    m = DeviceManager()
+    m.register(DeviceKind.ESP, fake_ready_factory)
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+    assert m.reconnect(DeviceKind.ESP) is False  # already READY -> no-op
+
+
 def test_register_refuses_held_device():
     m = DeviceManager()
     m.register(DeviceKind.ESP, fake_ready_factory)

@@ -18,6 +18,66 @@ def test_fake_transport_gone_raises():
         t.write_line("x")
 
 
+def test_fake_transport_dead_at_boot_then_reopen():
+    t = FakeTransport([("ping", ["PONG"])], dead=True)
+    assert t.is_open is False
+    with pytest.raises(TransportGone):
+        t.reopen()  # still absent
+    t.make_available()
+    t.reopen()
+    assert t.is_open is True
+    t.write_line("ping")
+    assert t.read_line(0.1) == "PONG"
+
+
+def test_fake_transport_reopen_after_die_rearms():
+    t = FakeTransport([("", ["banner"])])
+    assert t.read_line(0.1) == "banner"
+    t.die()
+    assert t.is_open is False
+    t.make_available()
+    t.reopen()
+    assert t.is_open is True
+    assert t.read_line(0.1) == "banner"  # unsolicited lines re-queued
+
+
+def test_serial_transport_absent_port_constructs_disconnected(monkeypatch):
+    import serial
+
+    def boom(**kwargs):
+        raise serial.SerialException("no such port")
+
+    monkeypatch.setattr(serial, "Serial", boom)
+    from backend.devices.transport import SerialTransport
+
+    t = SerialTransport("/dev/absent")  # must NOT raise at construction
+    assert t.is_open is False
+    with pytest.raises(TransportGone):
+        t.read_line(0.1)  # I/O on an unopened handle fails cleanly
+
+
+def test_serial_transport_reopen_recreates_handle(monkeypatch):
+    import serial
+
+    created = []
+
+    def make(**kwargs):
+        stub = _StubSerial([b"line\r\n"])
+        created.append(stub)
+        return stub
+
+    monkeypatch.setattr(serial, "Serial", make)
+    from backend.devices.transport import SerialTransport
+
+    t = SerialTransport("/dev/fake")
+    assert t.is_open is True
+    assert len(created) == 1
+    t.reopen()
+    assert len(created) == 2  # a fresh handle was built
+    assert created[0].is_open is False  # the old one was closed
+    assert t.is_open is True
+
+
 class _StubSerial:
     """Stands in for serial.Serial: readline() pops scripted chunks, '' means timeout."""
 

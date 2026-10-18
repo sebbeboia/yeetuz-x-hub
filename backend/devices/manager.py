@@ -54,6 +54,7 @@ class _Device:
     def __init__(self, kind: DeviceKind) -> None:
         self.kind = kind
         self.transport: Transport | None = None
+        self.factory: Callable[[], Transport] | None = None  # retained for reconnect
         self.state = DeviceState.DISCONNECTED
         self.port: str | None = None
         self.firmware: str | None = None
@@ -100,23 +101,72 @@ class DeviceManager:
     ) -> None:
         """Open a transport via the factory and register the device.
 
-        Success marks the device READY; a factory raising TransportGone marks
-        it DISCONNECTED. Refuses with DeviceBusy if the kind currently holds a
-        live lock, so a re-register can never steal an active lease. Each
-        successful (re-)register begins a fresh owner generation (new token),
-        which also invalidates any outstanding stale lease.
+        A transport that opens (``is_open``) marks the device READY; a factory
+        raising TransportGone, or a transport that cannot open yet (device
+        absent at boot), marks it DISCONNECTED while retaining the factory and
+        any transport so a later ``reconnect`` can recover it. Refuses with
+        DeviceBusy if the kind currently holds a live lock, so a re-register can
+        never steal an active lease. Each (re-)register begins a fresh owner
+        generation (new token), which also invalidates any outstanding stale
+        lease.
         """
         device = self._devices.setdefault(kind, _Device(kind))
         if device.locked:
             raise DeviceBusy(f"{kind.name} is in use; cannot re-register")
         device.owner_token = self._next_token()
+        device.factory = transport_factory
         try:
             device.transport = transport_factory()
         except TransportGone:
             device.transport = None
             device.state = DeviceState.DISCONNECTED
             return
+        device.state = (
+            DeviceState.READY if device.transport.is_open else DeviceState.DISCONNECTED
+        )
+
+    def reconnect(self, kind: DeviceKind) -> bool:
+        """Try to bring a DISCONNECTED device back to READY. Returns success.
+
+        Re-opens the retained transport in place (``reopen``) so the device's
+        adapter keeps its one stable transport object; if no transport was ever
+        built (the boot factory raised), the factory is re-run. A TransportGone
+        (still absent) leaves the device DISCONNECTED and never propagates. A
+        successful reconnect begins a fresh owner generation.
+        """
+        device = self._require(kind)
+        if device.state is not DeviceState.DISCONNECTED:
+            return False
+        try:
+            if device.transport is not None:
+                device.transport.reopen()
+            elif device.factory is not None:
+                device.transport = device.factory()
+            else:
+                return False
+        except TransportGone:
+            return False
+        if device.transport is None or not device.transport.is_open:
+            return False
+        device.owner_token = self._next_token()
         device.state = DeviceState.READY
+        return True
+
+    def mark_unavailable(self, kind: DeviceKind) -> None:
+        """Flag a present-but-silent device (probe returned no response).
+
+        Only a READY device becomes UNAVAILABLE; BUSY/DISCONNECTED are left
+        untouched so this can never disturb a held lease or a vanished device.
+        """
+        device = self._require(kind)
+        if device.state is DeviceState.READY:
+            device.state = DeviceState.UNAVAILABLE
+
+    def mark_available(self, kind: DeviceKind) -> None:
+        """Restore an UNAVAILABLE device to READY once it answers again."""
+        device = self._require(kind)
+        if device.state is DeviceState.UNAVAILABLE:
+            device.state = DeviceState.READY
 
     def status(self, kind: DeviceKind) -> DeviceStatus:
         device = self._require(kind)
@@ -135,6 +185,12 @@ class DeviceManager:
         device = self._require(kind)
         if device.locked:
             raise DeviceBusy(f"{kind.name} is already in use")
+        if device.state is not DeviceState.READY:
+            # A DISCONNECTED/UNAVAILABLE device must never be marked BUSY: there
+            # is nothing live to grant, so refuse rather than hand out a lock.
+            raise DeviceBusy(
+                f"{kind.name} is not ready to acquire (state {device.state.name})"
+            )
         device.locked = True
         device.owner_token = self._next_token()
         device.state = DeviceState.BUSY
@@ -144,12 +200,14 @@ class DeviceManager:
         """Handle a vanished device (Ruling PF-3: called by monitor/app layer).
 
         Clears any held lock and marks the device DISCONNECTED. Bumps the owner
-        token so any outstanding Lease becomes stale and can never match.
+        token so any outstanding Lease becomes stale and can never match. The
+        transport reference is RETAINED (not nulled) so ``reconnect`` can
+        reopen() that same handle in place -- the device's adapter keeps one
+        stable transport object across an unplug/replug.
         """
         device = self._require(kind)
         device.locked = False
         device.owner_token = self._next_token()
-        device.transport = None
         device.state = DeviceState.DISCONNECTED
 
     def require_armed(self) -> None:
