@@ -84,3 +84,18 @@ def test_index_has_live_and_passive_containers():
     html = _index_html()
     assert 'id="live-monitor"' in html
     assert 'id="passive-scan"' in html
+
+
+def test_rail_items_carry_device_status_dots():
+    # FIX 3: every rail tile has a status indicator the device reducer drives.
+    html = _index_html()
+    assert html.count('class="rail__status"') == 6
+
+
+def test_app_js_renders_device_state():
+    # FIX 3: the dead state.devices field now drives real UI (rail greying).
+    with TestClient(_make_app(), base_url="http://localhost") as client:
+        app_js = client.get("/app.js").text
+    assert "renderDevices" in app_js
+    assert "rail__item--offline" in app_js
+    assert "renderDevices(state.devices)" in app_js

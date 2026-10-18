@@ -286,6 +286,50 @@ function renderLink(connected) {
   if (el) el.textContent = connected ? "live" : "disconnected";
 }
 
+/* Which satellite backs each rail category. ESP->WiFi, Flipper->Sub-GHz and
+ * NFC/RFID, Pico->HW. Nett and LAB are Pi-side and are always available. */
+var CATEGORY_DEVICE = {
+  wifi: "ESP",
+  subghz: "FLIPPER",
+  nfc: "FLIPPER",
+  hw: "PICO",
+};
+
+// Surface per-device connection state on the rail: a category whose satellite
+// is DISCONNECTED/UNAVAILABLE (or absent from the snapshot) is dimmed and its
+// status dot goes dark; READY/BUSY show a live dot. Pi-side tiles stay lit.
+function renderDevices(devices) {
+  var states = {};
+  var list = Array.isArray(devices) ? devices : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].kind) states[list[i].kind] = list[i].state;
+  }
+  var items = document.querySelectorAll(".rail__item");
+  for (var j = 0; j < items.length; j++) {
+    var item = items[j];
+    var cat = item.getAttribute("data-category");
+    var dot = item.querySelector(".rail__status");
+    var kind = CATEGORY_DEVICE[cat];
+    if (!kind) {
+      // Pi-side category (Nett/LAB): always available.
+      item.classList.remove("rail__item--offline");
+      if (dot) {
+        dot.className = "rail__status rail__status--on";
+        dot.removeAttribute("title");
+      }
+      continue;
+    }
+    var state = states[kind]; // undefined => not registered / not present
+    var offline = state !== "READY" && state !== "BUSY";
+    if (offline) item.classList.add("rail__item--offline");
+    else item.classList.remove("rail__item--offline");
+    if (dot) {
+      dot.className = "rail__status rail__status--" + (offline ? "off" : "on");
+      dot.setAttribute("title", kind + ": " + (state || "DISCONNECTED"));
+    }
+  }
+}
+
 function renderEvents(events) {
   var box = $("live-monitor");
   if (!box) return;
@@ -333,6 +377,7 @@ function render(state) {
   renderSummary(state.summary);
   renderEvents(state.events);
   renderLink(state.connected);
+  renderDevices(state.devices);
 }
 
 /* -------------------------------------------------------------------------- */

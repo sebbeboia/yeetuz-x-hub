@@ -242,6 +242,7 @@ body {
 }
 
 .rail__item {
+  position: relative;
   flex: 1;
   min-height: var(--tap);
   display: flex;
@@ -263,6 +264,33 @@ body {
 .rail__item .icon {
   font-size: 18px;
   color: var(--lime);
+}
+
+/* Per-device connection dot (top-right of each tile), driven by state.devices. */
+.rail__status {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 5px var(--lime);
+}
+
+.rail__status--off {
+  background: var(--muted-2);
+  box-shadow: none;
+}
+
+/* A category whose satellite is DISCONNECTED/UNAVAILABLE is dimmed. */
+.rail__item--offline {
+  opacity: 0.4;
+  color: var(--muted-2);
+}
+
+.rail__item--offline .icon {
+  color: var(--muted-2);
 }
 
 .rail__item[aria-selected="true"] {
