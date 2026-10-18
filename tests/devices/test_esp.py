@@ -5,6 +5,7 @@ import pytest
 from backend.devices import esp
 from backend.devices.esp import EspAdapter
 from backend.devices.transport import FakeTransport, TransportGone
+from backend.models import ApSighting
 
 
 def test_scan_parses_ap_table():
@@ -33,13 +34,32 @@ def test_scan_parses_all_fields_and_zero_clients():
     ]
 
 
-def test_probe_returns_firmware_version():
-    t = FakeTransport([("", ["== YEETUZ-X Redteam Multitool v3 =="])])
-    assert EspAdapter(t).probe() == "3"
+def test_probe_returns_marker_on_pong():
+    t = FakeTransport([("ping", ["PONG"])])
+    assert EspAdapter(t).probe() == "esp8266-pentool"
+
+
+def test_probe_without_pong_returns_none():
+    t = FakeTransport([("ping", ["ERR unknown"])])
+    assert EspAdapter(t).probe() is None
 
 
 def test_probe_timeout_returns_none():
     assert EspAdapter(FakeTransport([])).probe() is None
+
+
+def test_scan_real_firmware_format_preserves_spaces_in_ssid():
+    lines = ["SCAN 2", "NET 0 36 -42 TestNet-C", "NET 1 1 -61 Telenor 1F", "OK"]
+    aps = EspAdapter(FakeTransport([("scan", lines)])).scan()
+    assert len(aps) == 2
+    assert aps[0] == ApSighting(ssid="TestNet-C", bssid="", channel=36, rssi=-42, enc="", clients=0)
+    assert aps[1].ssid == "Telenor 1F"
+    assert aps[1].channel == 1 and aps[1].rssi == -61
+    assert aps[1].bssid == "" and aps[1].enc == "" and aps[1].clients == 0
+
+
+def test_scan_busy_returns_empty():
+    assert EspAdapter(FakeTransport([("scan", ["ERR busy"])])).scan() == []
 
 
 class _EndlessTransport:
