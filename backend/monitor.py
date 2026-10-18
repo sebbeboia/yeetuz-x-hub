@@ -13,6 +13,7 @@ mid-sweep unplug therefore degrades gracefully instead of aborting the sweep.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 
@@ -57,10 +58,22 @@ class LiveMonitor:
                 # DISCONNECTED / UNAVAILABLE: nothing to poll (kept minimal).
                 continue
             try:
-                events.extend(self._poll(kind, status.firmware, now, sweep_aps))
+                events.extend(await self._poll(kind, status.firmware, now, sweep_aps))
             except TransportGone:
                 # PF-3: the device vanished mid-sweep -- drop it out and go on.
                 self._manager.on_disconnect(kind)
+            except Exception as exc:  # noqa: BLE001 - one device's fault must not blank the console
+                # A parse/logic fault is NOT a disconnect: isolate this device for
+                # this sweep (grey out its category) and keep sweeping the rest.
+                events.append(
+                    MonitorEvent(
+                        source=kind,
+                        kind="error",
+                        label="error",
+                        detail=str(exc),
+                        ts=now,
+                    )
+                )
 
         self._last_sweep_aps = sweep_aps
         for ap in sweep_aps:
@@ -77,13 +90,19 @@ class LiveMonitor:
             "rf_hits_60s": len(self._rf_hits),
         }
 
-    def _poll(
+    async def _poll(
         self, kind: DeviceKind, firmware: str | None, now: float, sweep_aps: list[ApSighting]
     ) -> list[MonitorEvent]:
-        """Poll one READY device's passive source and return its events."""
+        """Poll one READY device's passive source and return its events.
+
+        Each adapter call does blocking serial I/O (up to ~MAX_READ_SECONDS), so
+        it runs off the event loop via asyncio.to_thread; polls stay sequential
+        (awaited in turn) so a device is never accessed concurrently. A
+        TransportGone raised in the worker thread still propagates out of await.
+        """
         if kind is DeviceKind.ESP:
             events: list[MonitorEvent] = []
-            for ap in self._esp.scan():
+            for ap in await asyncio.to_thread(self._esp.scan):
                 sweep_aps.append(ap)
                 events.append(
                     MonitorEvent(
@@ -96,7 +115,7 @@ class LiveMonitor:
                 )
             return events
         if kind is DeviceKind.FLIPPER:
-            fw = self._flipper.probe()
+            fw = await asyncio.to_thread(self._flipper.probe)
             return [
                 MonitorEvent(
                     source=kind,

@@ -40,6 +40,13 @@ class DyingEsp:
         raise TransportGone("esp vanished")
 
 
+class FaultyEsp:
+    """ESP stand-in whose scan() raises a generic (non-TransportGone) fault."""
+
+    def scan(self) -> list[ApSighting]:
+        raise ValueError("garbled frame")
+
+
 def _manager(*kinds: DeviceKind) -> DeviceManager:
     m = DeviceManager()
     for kind in kinds:
@@ -79,6 +86,20 @@ async def test_tick_disconnect_calls_on_disconnect_and_continues():
     assert flipper.probes == 1  # the sweep carried on to the Flipper
     assert any(e.source is DeviceKind.FLIPPER for e in events)
     assert not any(e.source is DeviceKind.ESP and e.kind == "ap" for e in events)
+
+
+async def test_tick_isolates_generic_fault_without_disconnect():
+    # Anti-goal: a device that fails greys out its category, it does not crash
+    # the console. A non-TransportGone fault must be isolated to that device.
+    m = _manager(DeviceKind.ESP, DeviceKind.FLIPPER)
+    flipper = StubFlipper()
+    events = await LiveMonitor(m, FaultyEsp(), flipper).tick()
+    # Faulty device: an error event, and it is NOT disconnected (not a disconnect).
+    assert any(e.source is DeviceKind.ESP and e.kind == "error" for e in events)
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+    # The other device was still polled normally; tick() did not raise.
+    assert flipper.probes == 1
+    assert any(e.source is DeviceKind.FLIPPER for e in events)
 
 
 async def test_disconnected_device_is_not_polled():
