@@ -58,6 +58,7 @@ class _Device:
         self.port: str | None = None
         self.firmware: str | None = None
         self.locked = False
+        self.owner_token = 0  # bumped each (re-)register, acquire, and disconnect
 
 
 class Lease:
@@ -67,16 +68,19 @@ class Lease:
     device was disconnected in the meantime, which clears the lock itself).
     """
 
-    def __init__(self, manager: DeviceManager, kind: DeviceKind, job: str) -> None:
+    def __init__(
+        self, manager: DeviceManager, kind: DeviceKind, job: str, token: int
+    ) -> None:
         self._manager = manager
         self.kind = kind
         self.job = job
+        self._token = token  # identifies this owner generation; stale once bumped
 
     def __enter__(self) -> Lease:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self._manager._release(self.kind)
+        self._manager._release(self.kind, self._token)
 
 
 class DeviceManager:
@@ -84,7 +88,12 @@ class DeviceManager:
 
     def __init__(self) -> None:
         self._devices: dict[DeviceKind, _Device] = {}
+        self._token_seq = 0
         self.armed = ArmedState()
+
+    def _next_token(self) -> int:
+        self._token_seq += 1
+        return self._token_seq
 
     def register(
         self, kind: DeviceKind, transport_factory: Callable[[], Transport]
@@ -92,10 +101,15 @@ class DeviceManager:
         """Open a transport via the factory and register the device.
 
         Success marks the device READY; a factory raising TransportGone marks
-        it DISCONNECTED. Registering always starts from an unlocked device.
+        it DISCONNECTED. Refuses with DeviceBusy if the kind currently holds a
+        live lock, so a re-register can never steal an active lease. Each
+        successful (re-)register begins a fresh owner generation (new token),
+        which also invalidates any outstanding stale lease.
         """
         device = self._devices.setdefault(kind, _Device(kind))
-        device.locked = False
+        if device.locked:
+            raise DeviceBusy(f"{kind.name} is in use; cannot re-register")
+        device.owner_token = self._next_token()
         try:
             device.transport = transport_factory()
         except TransportGone:
@@ -122,16 +136,19 @@ class DeviceManager:
         if device.locked:
             raise DeviceBusy(f"{kind.name} is already in use")
         device.locked = True
+        device.owner_token = self._next_token()
         device.state = DeviceState.BUSY
-        return Lease(self, kind, job)
+        return Lease(self, kind, job, device.owner_token)
 
     def on_disconnect(self, kind: DeviceKind) -> None:
         """Handle a vanished device (Ruling PF-3: called by monitor/app layer).
 
-        Clears any held lock and marks the device DISCONNECTED.
+        Clears any held lock and marks the device DISCONNECTED. Bumps the owner
+        token so any outstanding Lease becomes stale and can never match.
         """
         device = self._require(kind)
         device.locked = False
+        device.owner_token = self._next_token()
         device.transport = None
         device.state = DeviceState.DISCONNECTED
 
@@ -140,12 +157,17 @@ class DeviceManager:
         if not self.armed.armed:
             raise NotArmed("master-safety is disarmed")
 
-    def _release(self, kind: DeviceKind) -> None:
+    def _release(self, kind: DeviceKind, token: int) -> None:
         device = self._require(kind)
-        if not device.locked:
-            return  # already released (e.g. by on_disconnect)
+        # Only the current owner may release: a stale lease (token bumped by a
+        # disconnect or a newer acquire) is a no-op and cannot free/flip the
+        # current owner's lock.
+        if not device.locked or device.owner_token != token:
+            return
         device.locked = False
-        device.state = DeviceState.READY
+        if device.state is DeviceState.BUSY:
+            # Idempotent/no-clobber: never flip DISCONNECTED back to READY.
+            device.state = DeviceState.READY
 
     def _require(self, kind: DeviceKind) -> _Device:
         device = self._devices.get(kind)

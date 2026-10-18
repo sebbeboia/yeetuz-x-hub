@@ -61,3 +61,30 @@ def test_disarm_runs_every_callback_even_if_one_raises():
     # the failing first hook must not skip the second, and armed must stay False
     assert ran == ["first", "second"]
     assert armed.armed is False
+
+
+def test_stale_lease_cannot_release_new_owner():
+    m = DeviceManager()
+    m.register(DeviceKind.ESP, fake_ready_factory)
+    lease_a = m.acquire(DeviceKind.ESP, "deauth")
+    # device vanishes and comes back; a new owner takes the lock
+    m.on_disconnect(DeviceKind.ESP)
+    m.register(DeviceKind.ESP, fake_ready_factory)
+    lease_b = m.acquire(DeviceKind.ESP, "scan")
+    assert m.status(DeviceKind.ESP).state is DeviceState.BUSY
+    # the stale lease must NOT free lease_b's lock
+    lease_a.__exit__(None, None, None)
+    assert m.status(DeviceKind.ESP).state is DeviceState.BUSY
+    # the real owner still releases normally
+    lease_b.__exit__(None, None, None)
+    assert m.status(DeviceKind.ESP).state is DeviceState.READY
+
+
+def test_register_refuses_held_device():
+    m = DeviceManager()
+    m.register(DeviceKind.ESP, fake_ready_factory)
+    with m.acquire(DeviceKind.ESP, "deauth"):
+        with pytest.raises(DeviceBusy):
+            m.register(DeviceKind.ESP, fake_ready_factory)
+        # the live lock is untouched by the refused re-register
+        assert m.status(DeviceKind.ESP).state is DeviceState.BUSY
