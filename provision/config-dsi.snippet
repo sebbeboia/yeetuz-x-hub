@@ -29,6 +29,14 @@ dtoverlay=vc4-kms-dsi-waveshare-800x480
 
 # --- Landscape orientation for the kiosk dashboard ---
 # Rotate the framebuffer 90° (adjust 0/90/180/270 to match your mounting).
+#
+# NOTE: `display_lcd_rotate` is a LEGACY (pre-KMS firmware) knob and is very
+# likely a NO-OP under the KMS driver (vc4-kms-v3d) used on Bookworm above.
+# Under KMS, rotation is set instead via the kernel cmdline
+#   video=DSI-1:800x480@60,rotate=90    (in /boot/firmware/cmdline.txt)
+# or via a rotation flag on the panel's dtoverlay line. VERIFY the actual
+# rotation behaviour during the on-Pi DSI step and switch to the cmdline/
+# overlay approach if this line has no effect — don't assume it works.
 display_lcd_rotate=1
 
 # --- Touch rotation flags (uncomment/tune if touch is mirrored or rotated) ---

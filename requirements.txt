@@ -1,6 +1,6 @@
-fastapi
-uvicorn[standard]
-pyserial
-pytest
-pytest-asyncio
-httpx
+fastapi==0.146.0
+uvicorn[standard]==0.54.0
+pyserial==3.5
+pytest==9.1.1
+pytest-asyncio==1.4.0
+httpx==0.28.1

@@ -93,8 +93,9 @@ rebuild an existing venv.
 - [ ] **Flipper → READY:** plug in the Flipper Zero; its rail flips to **READY**
       within a few seconds.
 - [ ] **ESP → READY:** plug in the ESP8266; its rail flips to **READY**.
-- [ ] **Pico → READY:** plug in the Pico; its rail flips to **READY** (adapter
-      is stubbed in this plan — full support in a later plan).
+- [ ] **Pico:** _not wired in this plan._ `serve.py` registers only the Flipper
+      and ESP satellites, so the HW tile stays dimmed/DISCONNECTED until Pico
+      wiring arrives in a later plan — do not expect it to flip to READY yet.
 - [ ] **Unplug → DISCONNECTED, no crash:** unplug one satellite; its rail marks
       **DISCONNECTED** and the hub keeps running (service does not crash; the
       others are unaffected).
