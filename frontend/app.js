@@ -264,10 +264,14 @@ function renderArmed(armed) {
     btn.setAttribute("aria-pressed", armed ? "true" : "false");
     btn.textContent = armed ? "ARMED" : "DISARMED";
   }
-  // Gate every attack/transmit control currently in the DOM.
+  // Gate every attack/transmit control currently in the DOM. Fail CLOSED:
+  // attacks are enabled only when the backend link is up AND armed. A dropped
+  // link disables them even though STATE.armed keeps its value for when the
+  // link returns.
+  var enabled = STATE.connected && armed;
   var attacks = document.querySelectorAll(".action--attack");
   for (var i = 0; i < attacks.length; i++) {
-    attacks[i].disabled = !armed;
+    attacks[i].disabled = !enabled;
   }
 }
 
@@ -419,14 +423,23 @@ function toggleArmed() {
   // Same-origin POST; the page is served from the backend so Origin matches.
   fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" } })
     .then(function (r) {
+      if (!r.ok) {
+        throw new Error("arm request failed: " + r.status);
+      }
       return r.json();
     })
     .then(function (data) {
-      STATE = applyEvent(STATE, { type: "status", armed: !!data.armed });
-      renderArmed(STATE.armed);
+      // Only trust an explicit boolean armed field. A missing/garbled field
+      // (e.g. an error body) must NOT flip the display — the WS status frame
+      // is the source of truth and will correct us.
+      if (data && typeof data.armed === "boolean") {
+        STATE = applyEvent(STATE, { type: "status", armed: data.armed });
+        renderArmed(STATE.armed);
+      }
     })
     .catch(function () {
-      // Leave UI reflecting backend truth; the next status frame corrects it.
+      // Request failed: leave the armed display untouched; rely on the next WS
+      // status frame rather than guessing.
     });
 }
 
@@ -457,6 +470,9 @@ function connect() {
 
   ws.onclose = function () {
     STATE = applyEvent(STATE, { type: "link", connected: false });
+    // Re-render so attack controls visibly fail CLOSED while the link is down
+    // (renderArmed gates on STATE.connected && STATE.armed).
+    renderArmed(STATE.armed);
     renderLink(STATE.connected);
     // Reconnect after a short delay so a backend restart self-heals.
     setTimeout(connect, 1500);

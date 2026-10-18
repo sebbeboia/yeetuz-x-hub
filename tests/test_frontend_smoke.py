@@ -53,6 +53,14 @@ def _index_html() -> str:
     return resp.text
 
 
+def test_assets_are_served():
+    # The backend must actually serve the referenced static assets, not just
+    # mention them in the HTML.
+    with TestClient(_make_app(), base_url="http://localhost") as client:
+        for asset in ("/theme.css", "/app.js", "/boot.js"):
+            assert client.get(asset).status_code == 200, f"not served: {asset}"
+
+
 def test_index_served_and_branded():
     html = _index_html()
     assert "YEETUZ-X" in html
@@ -66,6 +74,8 @@ def test_index_references_theme_and_app():
 
 def test_index_has_six_rail_items():
     html = _index_html()
+    # Exactly six rail items (count the class, not fragile substrings).
+    assert html.count('class="rail__item"') == 6
     for label in RAIL_ITEMS:
         assert label in html, f"missing category rail item: {label}"
 
