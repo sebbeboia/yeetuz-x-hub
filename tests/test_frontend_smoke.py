@@ -144,6 +144,20 @@ def test_wifi_drilldown_loot_view_with_clear():
     assert "/api/wifi/loot/clear" in app_js
 
 
+def test_wifi_callers_treat_non_ok_as_error():
+    # Success MUST be gated on the HTTP status, not merely the absence of an
+    # {"error":...} body — otherwise a 403 ({"detail":...}) or a 500 with a
+    # non-JSON body slips through as success (shows "ok", wipes the AP list).
+    app_js = _app_js()
+    # wifiFetch exposes the HTTP status...
+    assert "status: r.status" in app_js
+    # ...and the callers guard on a non-ok response before acting.
+    assert "wifiFailed" in app_js
+    assert "!res.ok" in app_js or "res.ok" in app_js
+    # The generic non-structured failure message exists.
+    assert "request failed" in app_js
+
+
 def test_wifi_drilldown_renders_device_fields_safely():
     # Device-supplied AP/loot text must go in via textContent, never an
     # innerHTML assignment/read (the XSS sink).

@@ -477,9 +477,9 @@ function wifiSay(msg) {
   el.textContent = WIFI_ERR[msg] || msg || "";
 }
 
-// Same-origin POST returning {ok, data}. The served page's Origin matches, so
-// require_origin passes. JSON parse failures degrade to an empty object rather
-// than rejecting, so a refusal body always reaches the caller.
+// Same-origin POST returning {ok, status, data}. The served page's Origin
+// matches, so require_origin passes. JSON parse failures degrade to an empty
+// object rather than rejecting, so a refusal body always reaches the caller.
 function wifiFetch(path, body) {
   var opts = { method: "POST", headers: { "Content-Type": "application/json" } };
   if (body !== undefined) opts.body = JSON.stringify(body);
@@ -490,20 +490,34 @@ function wifiFetch(path, body) {
         return {};
       })
       .then(function (data) {
-        return { ok: r.ok, data: data || {} };
+        return { ok: r.ok, status: r.status, data: data || {} };
       });
   });
 }
 
-// Run an action POST; render any {error:reason} inline instead of crashing.
+// Did the request fail? A failure is ANY non-2xx response (res.ok is false),
+// not just the backend's structured {"error":reason}. The origin guard's 403
+// ({"detail":...}), a 500, or a non-JSON body must all count as failures.
+function wifiFailed(res) {
+  return !res || !res.ok;
+}
+
+// Pick the inline message for a failed response: the structured reason (mapped
+// by wifiSay through WIFI_ERR) when present, else a generic status message.
+function wifiErr(res) {
+  if (res && res.data && res.data.error) return res.data.error;
+  return "request failed (" + (res ? res.status : "?") + ")";
+}
+
+// Run an action POST; render failures inline instead of claiming success.
 function wifiAction(path, body, okMsg) {
   wifiFetch(path, body)
     .then(function (res) {
-      if (res.data && res.data.error) {
-        wifiSay(res.data.error);
-      } else {
-        wifiSay(okMsg || "");
+      if (wifiFailed(res)) {
+        wifiSay(wifiErr(res));
+        return;
       }
+      wifiSay(okMsg || "");
     })
     .catch(function () {
       wifiSay("network error");
@@ -514,8 +528,9 @@ function wifiScan() {
   wifiSay("scanning…");
   wifiFetch("/api/wifi/scan")
     .then(function (res) {
-      if (res.data && res.data.error) {
-        wifiSay(res.data.error);
+      if (wifiFailed(res)) {
+        // Keep the prior AP list on a failed scan — don't wipe it.
+        wifiSay(wifiErr(res));
         return;
       }
       wifiSelected = {}; // a fresh scan invalidates old row indices
@@ -530,8 +545,8 @@ function wifiScan() {
 function wifiStatusShow() {
   wifiFetch("/api/wifi/status")
     .then(function (res) {
-      if (res.data && res.data.error) {
-        wifiSay(res.data.error);
+      if (wifiFailed(res)) {
+        wifiSay(wifiErr(res));
         return;
       }
       // textContent-only: safe even if a field carried markup.
@@ -545,8 +560,8 @@ function wifiStatusShow() {
 function wifiLoot() {
   wifiFetch("/api/wifi/loot")
     .then(function (res) {
-      if (res.data && res.data.error) {
-        wifiSay(res.data.error);
+      if (wifiFailed(res)) {
+        wifiSay(wifiErr(res));
         return;
       }
       renderLoot(res.data.lines || []);
@@ -561,8 +576,8 @@ function wifiLoot() {
 function wifiLootClear() {
   wifiFetch("/api/wifi/loot/clear")
     .then(function (res) {
-      if (res.data && res.data.error) {
-        wifiSay(res.data.error);
+      if (wifiFailed(res)) {
+        wifiSay(wifiErr(res));
         return;
       }
       renderLoot([]);
@@ -601,7 +616,7 @@ function wifiToggleAp(idx, row) {
   });
   wifiFetch("/api/wifi/select", { indices: indices })
     .then(function (res) {
-      if (res.data && res.data.error) wifiSay(res.data.error);
+      if (wifiFailed(res)) wifiSay(wifiErr(res));
     })
     .catch(function () {
       wifiSay("network error");
