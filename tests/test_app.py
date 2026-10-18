@@ -10,6 +10,7 @@ TrustedHostMiddleware allowlist (default {127.0.0.1, localhost}).
 """
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from fastapi import WebSocketDisconnect
@@ -170,3 +171,199 @@ async def test_enqueue_drops_oldest_when_full():
     assert queue.qsize() == 2
     assert queue.get_nowait() == "b"
     assert queue.get_nowait() == "c"
+
+
+# --- Task 4: WiFi REST + WS wiring -----------------------------------------
+
+from backend.devices.esp import EspNoSelection  # noqa: E402
+from backend.models import ApSighting  # noqa: E402
+from backend.wifi import WifiService  # noqa: E402
+
+
+class FakeEsp:
+    """ESP adapter stand-in that records every command it is given.
+
+    Lets tests assert the ESP was (or was NOT) commanded, which is how we prove
+    a disarmed attack never reaches the hardware. ``evil_twin`` raises
+    ``EspNoSelection`` until a target is selected, driving the no_selection path.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list = []
+        self.selected = False
+        self._loot = ["Net-A,alice,hunter2"]
+
+    def scan(self) -> list[ApSighting]:
+        self.calls.append("scan")
+        return [
+            ApSighting(
+                ssid="Net-A", bssid="aa:bb:cc:dd:ee:ff", channel=6, rssi=-42,
+                enc="WPA2", clients=2,
+            )
+        ]
+
+    def select(self, indices) -> None:
+        self.calls.append(("select", list(indices)))
+        self.selected = True
+
+    def status(self) -> dict:
+        self.calls.append("status")
+        return {"state": "idle", "selected": self.selected}
+
+    def loot(self) -> list[str]:
+        self.calls.append("loot")
+        return list(self._loot)
+
+    def clear_loot(self) -> None:
+        self.calls.append("clear_loot")
+        self._loot = []
+
+    def deauth(self) -> str:
+        self.calls.append("deauth")
+        return "deauth-started"
+
+    def beacon(self) -> str:
+        self.calls.append("beacon")
+        return "beacon-started"
+
+    def beacon_pnl(self) -> str:
+        self.calls.append("beacon_pnl")
+        return "pnl-started"
+
+    def evil_twin(self) -> str:
+        self.calls.append("evil_twin")
+        if not self.selected:
+            raise EspNoSelection("no target selected")
+        return "evil-started"
+
+    def sniff(self, secs: int) -> str:
+        self.calls.append(("sniff", secs))
+        return f"sniff-{secs}"
+
+    def stop(self) -> str:
+        self.calls.append("stop")
+        return "stopped"
+
+
+def _make_wifi_app(esp=None, loot_base=None):
+    """Build an app wired to a REAL WifiService over a FakeEsp + real manager.
+
+    Returns (app, manager, esp) so tests can arm/disarm and inspect esp.calls.
+    """
+    esp = esp or FakeEsp()
+    manager = _make_manager()
+    wifi = WifiService(manager, esp)
+    app = create_app(
+        manager,
+        FakeMonitor(),
+        lambda: _CLEAN_POWER,
+        tick_interval=0.01,
+        wifi_service=wifi,
+        loot_base=loot_base,
+    )
+    return app, manager, esp
+
+
+def test_wifi_scan_returns_ap_list():
+    app, _manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        body = client.post("/api/wifi/scan").json()
+    assert "aps" in body and len(body["aps"]) == 1
+    assert body["aps"][0]["ssid"] == "Net-A"
+    assert "scan" in esp.calls
+
+
+def test_wifi_deauth_disarmed_is_refused_and_esp_untouched():
+    app, manager, esp = _make_wifi_app()
+    assert manager.armed.armed is False
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/wifi/deauth")
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "not_armed"}
+    # The ESP must never have been commanded while disarmed.
+    assert "deauth" not in esp.calls
+
+
+def test_wifi_deauth_armed_succeeds():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/wifi/deauth")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "result": "deauth-started"}
+    assert "deauth" in esp.calls
+
+
+def test_wifi_evil_no_selection_returns_structured_error():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/wifi/evil")
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "no_selection"}
+
+
+def test_wifi_select_then_evil_succeeds():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        assert client.post("/api/wifi/select", json={"indices": [0]}).json() == {
+            "ok": True
+        }
+        resp = client.post("/api/wifi/evil")
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "result": "evil-started"}
+
+
+def test_wifi_sniff_passes_secs():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/wifi/sniff", json={"secs": 7})
+    assert resp.json() == {"ok": True, "result": "sniff-7"}
+    assert ("sniff", 7) in esp.calls
+
+
+def test_wifi_stop_works_disarmed():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/wifi/stop")
+    assert resp.json() == {"ok": True}
+    assert "stop" in esp.calls
+
+
+def test_wifi_status_returns_status(tmp_path):
+    app, _manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        body = client.post("/api/wifi/status").json()
+    assert "status" in body and body["status"]["state"] == "idle"
+
+
+def test_wifi_loot_returns_lines_and_writes_dir_without_clearing(tmp_path):
+    esp = FakeEsp()
+    app, _manager, esp = _make_wifi_app(esp=esp, loot_base=tmp_path)
+    with TestClient(app, base_url="http://localhost") as client:
+        body = client.post("/api/wifi/loot", json={"label": "job7"}).json()
+    assert body["lines"] == ["Net-A,alice,hunter2"]
+    saved = Path(body["saved"])
+    assert saved.is_dir()
+    assert (saved / "creds.log").read_text().strip() == "Net-A,alice,hunter2"
+    # loot() must NOT clear the device.
+    assert "clear_loot" not in esp.calls
+
+
+def test_wifi_loot_clear_is_the_only_clearer():
+    app, _manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.post("/api/wifi/loot/clear").json() == {"ok": True}
+    assert "clear_loot" in esp.calls
+
+
+def test_wifi_attack_rejects_cross_site_origin():
+    app, manager, esp = _make_wifi_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/wifi/deauth", headers={"origin": BAD_ORIGIN})
+    assert resp.status_code == 403
+    # Guard runs before the service, so the ESP is untouched.
+    assert "deauth" not in esp.calls

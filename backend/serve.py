@@ -14,6 +14,7 @@ is skipped by the monitor; the hub still boots.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import uvicorn
 
@@ -25,9 +26,14 @@ from backend.devices.transport import SerialTransport, Transport
 from backend.models import DeviceKind
 from backend.monitor import LiveMonitor
 from backend.status import read_power
+from backend.wifi import WifiService
 
 HOST = "127.0.0.1"
 PORT = 8080
+
+# Captured credentials land under the repo's loot/ dir (created on first write;
+# save_wifi_loot makes it 0700). Overridable so an operator can redirect it.
+LOOT_BASE = Path(os.environ.get("YEETUZX_LOOT_DIR", Path(__file__).resolve().parent.parent / "loot"))
 
 # Serial ports are overridable so the hub adapts to whatever enumeration the Pi
 # gives the satellites. Defaults match the design (Flipper: ACM, ESP: USB).
@@ -71,7 +77,13 @@ def build_app():
     flipper = FlipperAdapter(flipper_transport)
 
     monitor = LiveMonitor(manager, esp, flipper)
-    return create_app(manager, monitor, read_power)
+
+    # The WiFi surface drives the same ESP adapter the monitor polls; the shared
+    # DeviceManager lease guarantees recon and attacks never collide on the port.
+    wifi_service = WifiService(manager, esp)
+    return create_app(
+        manager, monitor, read_power, wifi_service=wifi_service, loot_base=LOOT_BASE
+    )
 
 
 def main() -> None:

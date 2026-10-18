@@ -37,10 +37,24 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from backend.loot import save_wifi_loot
 from backend.models import PowerStatus
+from backend.wifi import WifiRefused
+
+# A WiFi attack refusal maps onto an HTTP status by its machine-readable reason.
+# not_armed/busy/not_ready are "try again once the precondition holds" → 409;
+# no_selection is a bad/empty request (no target chosen) → 400. not_armed MUST
+# be 4xx AND (guaranteed by WifiService) the ESP is never commanded.
+_REFUSAL_STATUS = {
+    "not_armed": 409,
+    "busy": 409,
+    "not_ready": 409,
+    "no_selection": 400,
+}
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +79,19 @@ class _Monitor(Protocol):
     async def tick(self) -> list: ...
 
     def summary(self) -> dict: ...
+
+
+async def _json(request: Request) -> dict[str, Any]:
+    """Best-effort JSON body as a dict; an empty or malformed body yields ``{}``.
+
+    Keeps the WiFi routes tolerant of a bodyless POST (curl, the test client)
+    without a 422, while still reading a provided ``{"indices":...}`` / etc.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - absent/invalid body is treated as empty
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def _enqueue(queue: "asyncio.Queue[dict[str, Any]]", message: dict[str, Any]) -> None:
@@ -92,6 +119,8 @@ def create_app(
     frontend_dir: Path | str = DEFAULT_FRONTEND_DIR,
     allowed_origins: Iterable[str] = DEFAULT_ALLOWED_ORIGINS,
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_HOSTS,
+    wifi_service=None,
+    loot_base: Path | str | None = None,
 ) -> FastAPI:
     """Build the hub's FastAPI app around injected collaborators.
 
@@ -182,6 +211,101 @@ def create_app(
     async def disarm() -> dict[str, bool]:
         manager.armed.disarm()
         return {"armed": manager.armed.armed}
+
+    # --- WiFi: recon + gated attack surface (Task 4) -------------------------
+    # Registered only when a WifiService is injected (serve.py wires the real
+    # one). Every state-changing route reuses the Plan-1 same-origin guard; the
+    # ARMED gate + device lease live INSIDE WifiService, so the ESP is never
+    # commanded on a disarmed/refused attack. Service calls run in a worker
+    # thread so blocking serial I/O never stalls the monitor loop.
+    if wifi_service is not None:
+
+        async def _wifi_broadcast() -> None:
+            """Push the current loot count so dashboards track captures live."""
+            try:
+                count = len(await asyncio.to_thread(wifi_service.loot))
+            except Exception:  # noqa: BLE001 - a loot read must never fail a route
+                logger.exception("wifi loot count read failed; skipping broadcast")
+                return
+            broadcast({"type": "wifi", "loot": count})
+
+        async def _attack(job: str, call) -> Any:
+            """Run a gated attack, mapping WifiRefused onto a structured 4xx."""
+            try:
+                result = await asyncio.to_thread(call)
+            except WifiRefused as exc:
+                status = _REFUSAL_STATUS.get(exc.reason, 409)
+                return JSONResponse({"error": exc.reason}, status_code=status)
+            broadcast({"type": "wifi", "action": job, "ok": True, "result": result})
+            await _wifi_broadcast()
+            return {"ok": True, "result": result}
+
+        @app.post("/api/wifi/scan", dependencies=[Depends(require_origin)])
+        async def wifi_scan() -> dict[str, Any]:
+            aps = await asyncio.to_thread(wifi_service.scan)
+            return {"aps": [ap.to_dict() for ap in aps]}
+
+        @app.post("/api/wifi/select", dependencies=[Depends(require_origin)])
+        async def wifi_select(request: Request) -> dict[str, bool]:
+            body = await _json(request)
+            await asyncio.to_thread(wifi_service.select, body.get("indices", []))
+            return {"ok": True}
+
+        @app.get("/api/wifi/status")
+        @app.post("/api/wifi/status", dependencies=[Depends(require_origin)])
+        async def wifi_status() -> dict[str, Any]:
+            return {"status": await asyncio.to_thread(wifi_service.status)}
+
+        @app.post("/api/wifi/deauth", dependencies=[Depends(require_origin)])
+        async def wifi_deauth() -> Any:
+            return await _attack("deauth", wifi_service.deauth)
+
+        @app.post("/api/wifi/beacon", dependencies=[Depends(require_origin)])
+        async def wifi_beacon() -> Any:
+            return await _attack("beacon", wifi_service.beacon)
+
+        @app.post("/api/wifi/evil", dependencies=[Depends(require_origin)])
+        async def wifi_evil() -> Any:
+            return await _attack("evil_twin", wifi_service.evil_twin)
+
+        @app.post("/api/wifi/pnl", dependencies=[Depends(require_origin)])
+        async def wifi_pnl() -> Any:
+            return await _attack("beacon_pnl", wifi_service.beacon_pnl)
+
+        @app.post("/api/wifi/sniff", dependencies=[Depends(require_origin)])
+        async def wifi_sniff(request: Request) -> Any:
+            body = await _json(request)
+            secs = int(body.get("secs", 0))
+            return await _attack("sniff", lambda: wifi_service.sniff(secs))
+
+        @app.post("/api/wifi/stop", dependencies=[Depends(require_origin)])
+        async def wifi_stop() -> dict[str, bool]:
+            # Ungated safety release: works while disarmed and takes no lease.
+            await asyncio.to_thread(wifi_service.stop)
+            broadcast({"type": "wifi", "action": "stop", "ok": True})
+            return {"ok": True}
+
+        @app.post("/api/wifi/loot", dependencies=[Depends(require_origin)])
+        async def wifi_loot(request: Request) -> dict[str, Any]:
+            # Read-only listing + persistence. MUST NOT clear the device.
+            body = await _json(request)
+            label = str(body.get("label") or "wifi")
+            lines = await asyncio.to_thread(wifi_service.loot)
+            payload: dict[str, Any] = {"lines": lines}
+            if loot_base is not None:
+                saved = await asyncio.to_thread(
+                    save_wifi_loot, lines, label, base=Path(loot_base)
+                )
+                payload["saved"] = str(saved)
+            broadcast({"type": "wifi", "loot": len(lines)})
+            return payload
+
+        @app.post("/api/wifi/loot/clear", dependencies=[Depends(require_origin)])
+        async def wifi_loot_clear() -> dict[str, bool]:
+            # The ONLY route that clears loot on the device (explicit wipe).
+            await asyncio.to_thread(wifi_service.clear_loot)
+            broadcast({"type": "wifi", "loot": 0})
+            return {"ok": True}
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
