@@ -1,0 +1,21 @@
+[Unit]
+Description=YEETUZ-X Hub backend (FastAPI/uvicorn on 127.0.0.1:8080)
+Documentation=file:///opt/yeetuz-x-hub/README.md
+# Start once the graphical session is up so the kiosk can reach it.
+After=network.target graphical.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+# WorkingDirectory is the repo root so `backend/serve.py` imports `backend.*`.
+WorkingDirectory=/opt/yeetuz-x-hub
+# Run the backend entrypoint via the project venv's interpreter.
+ExecStart=/opt/yeetuz-x-hub/.venv/bin/python backend/serve.py
+Restart=on-failure
+RestartSec=3
+# Loopback-only service; no extra privileges needed.
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical.target

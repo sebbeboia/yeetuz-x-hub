@@ -1,0 +1,84 @@
+# YEETUZ-X Hub boot splash (Plymouth "script" module).
+#
+# Pure vector/text: no binary image assets, so the theme stays tiny and renders
+# identically on any resolution the DSI panel reports. Lime (#9dff00) brand mark
+# on a near-black (#0a0e0a) field, with a blinking cursor and a scrolling dot
+# progress indicator. Boot/password messages are shown beneath the wordmark.
+
+# --- palette (0..1 floats) ---
+bg.r = 0.039; bg.g = 0.055; bg.b = 0.039;   # #0a0e0a
+lime.r = 0.615; lime.g = 1.0; lime.b = 0.0; # #9dff00
+dim.r = 0.435; dim.g = 0.682; dim.b = 0.071; # #6fae12
+
+# --- background fill ---
+Window.SetBackgroundTopColor(bg.r, bg.g, bg.b);
+Window.SetBackgroundBottomColor(bg.r, bg.g, bg.b);
+
+screen_width = Window.GetWidth();
+screen_height = Window.GetHeight();
+
+# --- wordmark (text image, centered) ---
+wordmark.image = Image.Text("YEETUZ-X", lime.r, lime.g, lime.b, 1, "Sans Bold 42");
+wordmark.sprite = Sprite(wordmark.image);
+wordmark.x = (screen_width - wordmark.image.GetWidth()) / 2;
+wordmark.y = (screen_height / 2) - wordmark.image.GetHeight();
+wordmark.sprite.SetX(wordmark.x);
+wordmark.sprite.SetY(wordmark.y);
+wordmark.sprite.SetZ(10);
+
+# --- tagline ---
+tag.image = Image.Text("// H U B   C O N S O L E", dim.r, dim.g, dim.b, 1, "Sans 14");
+tag.sprite = Sprite(tag.image);
+tag.sprite.SetX((screen_width - tag.image.GetWidth()) / 2);
+tag.sprite.SetY(wordmark.y + wordmark.image.GetHeight() + 10);
+tag.sprite.SetZ(10);
+
+# --- scrolling-dot progress indicator ---
+dot_count = 5;
+dot_gap = 26;
+progress = 0;
+
+fun refresh_callback() {
+    progress++;
+    active = Math.Int(progress / 6) % dot_count;
+    i = 0;
+    while (i < dot_count) {
+        if (i == active) {
+            c.r = lime.r; c.g = lime.g; c.b = lime.b;
+        } else {
+            c.r = dim.r * 0.5; c.g = dim.g * 0.5; c.b = dim.b * 0.5;
+        }
+        dot.image = Image.Text(".", c.r, c.g, c.b, 1, "Sans Bold 34");
+        if (dots[i]) {
+            dots[i].SetImage(dot.image);
+        } else {
+            dots[i] = Sprite(dot.image);
+            total = dot_count * dot_gap;
+            dots[i].SetX((screen_width - total) / 2 + i * dot_gap);
+            dots[i].SetY(tag.sprite.GetY() + 40);
+            dots[i].SetZ(10);
+        }
+        i++;
+    }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+# --- boot status / messages beneath the mark ---
+message_sprite = Sprite();
+message_sprite.SetZ(20);
+fun message_callback(text) {
+    msg.image = Image.Text(text, dim.r, dim.g, dim.b, 1, "Sans 12");
+    message_sprite.SetImage(msg.image);
+    message_sprite.SetX((screen_width - msg.image.GetWidth()) / 2);
+    message_sprite.SetY(screen_height - 60);
+}
+Plymouth.SetMessageFunction(message_callback);
+
+# --- password prompt (for encrypted-disk boots; harmless otherwise) ---
+fun display_password_callback(prompt, bullets) {
+    stars = "";
+    i = 0;
+    while (i < bullets) { stars = stars + "*"; i++; }
+    message_callback(prompt + " " + stars);
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);

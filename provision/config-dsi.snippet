@@ -1,0 +1,37 @@
+# === YEETUZ-X Hub — Waveshare 5" DSI display ===========================
+# Appended to the boot config by provision/install.sh (idempotent; guarded by
+# the marker below). Enables the DSI panel + touch and rotates for landscape
+# kiosk use.
+#
+# !!! CONFIRM YOUR PANEL MODEL BEFORE RELYING ON THIS !!!
+# ---------------------------------------------------------------------------
+# The exact overlay depends on the Waveshare model. The line below is a SANE
+# DEFAULT for the common "Waveshare 5inch DSI LCD" (800x480, capacitive touch)
+# on Raspberry Pi OS Bookworm. It is NOT silently assumed correct — you MUST
+# confirm the overlay name against YOUR panel's wiki page and adjust if needed:
+#
+#   * Waveshare 5inch DSI LCD (800x480) ....... vc4-kms-dsi-waveshare-800x480
+#   * Waveshare 7.9/8/10.1 and others ......... different overlay — see wiki
+#   * Older firmware / non-KMS panels ......... may need Waveshare's own .dtbo
+#
+# How to confirm:
+#   1. Read the product wiki for your exact model (search "Waveshare <model> DSI").
+#   2. List available overlays on the Pi: `ls /boot/firmware/overlays | grep -i dsi`
+#   3. Replace the dtoverlay line below with the one your panel documents.
+#
+# Touch rotation: if the touch axis is inverted/90° off after boot, flip the
+# `,invx`/`,invy`/`,swapxy` flags on the dtoverlay line (uncomment examples).
+# ---------------------------------------------------------------------------
+
+# --- DSI panel + KMS driver (confirm overlay name for your model) ---
+dtoverlay=vc4-kms-v3d
+dtoverlay=vc4-kms-dsi-waveshare-800x480
+
+# --- Landscape orientation for the kiosk dashboard ---
+# Rotate the framebuffer 90° (adjust 0/90/180/270 to match your mounting).
+display_lcd_rotate=1
+
+# --- Touch rotation flags (uncomment/tune if touch is mirrored or rotated) ---
+# dtoverlay=vc4-kms-dsi-waveshare-800x480,invx,invy
+# dtoverlay=vc4-kms-dsi-waveshare-800x480,swapxy
+# =======================================================================

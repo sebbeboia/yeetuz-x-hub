@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=YEETUZ-X
+Description=YEETUZ-X Hub boot splash — lime-on-black operator brand
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/yeetuz-x
+ScriptFile=/usr/share/plymouth/themes/yeetuz-x/yeetuz-x.script
