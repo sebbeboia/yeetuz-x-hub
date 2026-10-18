@@ -393,23 +393,28 @@ function openDrilldown(categoryKey) {
   var body = $("drill-body");
   body.textContent = "";
 
-  for (var g = 0; g < cat.groups.length; g++) {
-    var group = cat.groups[g];
-    var wrap = document.createElement("div");
-    wrap.className = "action-group";
+  if (categoryKey === "wifi") {
+    // WiFi has a live, backend-wired drill-down (scan / select / attack / loot).
+    buildWifiPanel(body);
+  } else {
+    for (var g = 0; g < cat.groups.length; g++) {
+      var group = cat.groups[g];
+      var wrap = document.createElement("div");
+      wrap.className = "action-group";
 
-    var title = document.createElement("div");
-    title.className = "action-group__title";
-    title.textContent = group.title;
-    wrap.appendChild(title);
+      var title = document.createElement("div");
+      title.className = "action-group__title";
+      title.textContent = group.title;
+      wrap.appendChild(title);
 
-    var list = document.createElement("div");
-    list.className = "action-list";
-    for (var a = 0; a < group.actions.length; a++) {
-      list.appendChild(actionButton(group.actions[a]));
+      var list = document.createElement("div");
+      list.className = "action-list";
+      for (var a = 0; a < group.actions.length; a++) {
+        list.appendChild(actionButton(group.actions[a]));
+      }
+      wrap.appendChild(list);
+      body.appendChild(wrap);
     }
-    wrap.appendChild(list);
-    body.appendChild(wrap);
   }
 
   // Apply the current armed gate to the freshly-built buttons.
@@ -445,6 +450,343 @@ function actionButton(action) {
     /* no-op placeholder */
   });
   return btn;
+}
+
+/* -------------------------------------------------------------------------- */
+/* WiFi drill-down (backend-wired: scan / select / attack / loot)             */
+/* -------------------------------------------------------------------------- */
+
+// Short, human inline messages for the backend's structured refusals. Anything
+// unmapped (e.g. a transient network error) is shown verbatim.
+var WIFI_ERR = {
+  not_armed: "⛔ not armed",
+  busy: "device busy",
+  no_selection: "no target selected",
+  not_ready: "device not ready",
+};
+
+// Module state for the open WiFi panel: the last scanned APs and which row
+// indices are currently selected (an index map so toggles are O(1)).
+var wifiAps = [];
+var wifiSelected = {};
+
+// Set the inline status line via textContent. Never throws.
+function wifiSay(msg) {
+  var el = $("wifi-status");
+  if (!el) return;
+  el.textContent = WIFI_ERR[msg] || msg || "";
+}
+
+// Same-origin POST returning {ok, data}. The served page's Origin matches, so
+// require_origin passes. JSON parse failures degrade to an empty object rather
+// than rejecting, so a refusal body always reaches the caller.
+function wifiFetch(path, body) {
+  var opts = { method: "POST", headers: { "Content-Type": "application/json" } };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  return fetch(path, opts).then(function (r) {
+    return r
+      .json()
+      .catch(function () {
+        return {};
+      })
+      .then(function (data) {
+        return { ok: r.ok, data: data || {} };
+      });
+  });
+}
+
+// Run an action POST; render any {error:reason} inline instead of crashing.
+function wifiAction(path, body, okMsg) {
+  wifiFetch(path, body)
+    .then(function (res) {
+      if (res.data && res.data.error) {
+        wifiSay(res.data.error);
+      } else {
+        wifiSay(okMsg || "");
+      }
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+function wifiScan() {
+  wifiSay("scanning…");
+  wifiFetch("/api/wifi/scan")
+    .then(function (res) {
+      if (res.data && res.data.error) {
+        wifiSay(res.data.error);
+        return;
+      }
+      wifiSelected = {}; // a fresh scan invalidates old row indices
+      renderApList(res.data.aps || []);
+      wifiSay("");
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+function wifiStatusShow() {
+  wifiFetch("/api/wifi/status")
+    .then(function (res) {
+      if (res.data && res.data.error) {
+        wifiSay(res.data.error);
+        return;
+      }
+      // textContent-only: safe even if a field carried markup.
+      wifiSay(JSON.stringify(res.data.status || {}));
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+function wifiLoot() {
+  wifiFetch("/api/wifi/loot")
+    .then(function (res) {
+      if (res.data && res.data.error) {
+        wifiSay(res.data.error);
+        return;
+      }
+      renderLoot(res.data.lines || []);
+      wifiSay("");
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+// The ONLY clearer. Distinct from viewing loot above.
+function wifiLootClear() {
+  wifiFetch("/api/wifi/loot/clear")
+    .then(function (res) {
+      if (res.data && res.data.error) {
+        wifiSay(res.data.error);
+        return;
+      }
+      renderLoot([]);
+      wifiSay("loot cleared");
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+function wifiSniff() {
+  var input = $("wifi-secs");
+  var secs = 30;
+  if (input) {
+    var v = parseInt(input.value, 10);
+    if (!isNaN(v) && v > 0) secs = v;
+  }
+  wifiAction("/api/wifi/sniff", { secs: secs });
+}
+
+// Toggle one AP row's selection and POST the full index set to the backend.
+function wifiToggleAp(idx, row) {
+  if (wifiSelected[idx]) delete wifiSelected[idx];
+  else wifiSelected[idx] = true;
+  var on = !!wifiSelected[idx];
+  row.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) row.classList.add("wifi-ap--sel");
+  else row.classList.remove("wifi-ap--sel");
+
+  var indices = [];
+  for (var k in wifiSelected) {
+    if (wifiSelected[k]) indices.push(Number(k));
+  }
+  indices.sort(function (a, b) {
+    return a - b;
+  });
+  wifiFetch("/api/wifi/select", { indices: indices })
+    .then(function (res) {
+      if (res.data && res.data.error) wifiSay(res.data.error);
+    })
+    .catch(function () {
+      wifiSay("network error");
+    });
+}
+
+// Build one AP row. ALL device-supplied fields go in via textContent.
+function wifiApRow(ap, idx) {
+  var row = document.createElement("button");
+  row.type = "button";
+  row.className = "wifi-ap";
+  row.setAttribute("data-index", String(idx));
+  var on = !!wifiSelected[idx];
+  row.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) row.classList.add("wifi-ap--sel");
+
+  var ssid = document.createElement("span");
+  ssid.className = "wifi-ap__ssid";
+  ssid.textContent = ap.ssid ? ap.ssid : "<hidden>";
+
+  var meta = document.createElement("span");
+  meta.className = "wifi-ap__meta";
+  meta.textContent =
+    (ap.bssid || "??:??") +
+    "  ch" + ap.channel +
+    "  " + ap.rssi + "dBm  " +
+    (ap.enc || "?") +
+    "  " + (ap.clients || 0) + "cl";
+
+  row.appendChild(ssid);
+  row.appendChild(meta);
+  row.addEventListener("click", function () {
+    wifiToggleAp(idx, row);
+  });
+  return row;
+}
+
+function renderApList(aps) {
+  wifiAps = Array.isArray(aps) ? aps : [];
+  var box = $("wifi-aps");
+  if (!box) return;
+  box.textContent = "";
+  if (wifiAps.length === 0) {
+    var empty = document.createElement("div");
+    empty.className = "wifi-empty";
+    empty.textContent = "no APs — run Scan";
+    box.appendChild(empty);
+    return;
+  }
+  var frag = document.createDocumentFragment();
+  for (var i = 0; i < wifiAps.length; i++) {
+    frag.appendChild(wifiApRow(wifiAps[i], i));
+  }
+  box.appendChild(frag);
+}
+
+function renderLoot(lines) {
+  var box = $("wifi-loot-lines");
+  if (!box) return;
+  box.textContent = "";
+  var list = Array.isArray(lines) ? lines : [];
+  if (list.length === 0) {
+    var empty = document.createElement("div");
+    empty.className = "wifi-empty";
+    empty.textContent = "no loot captured";
+    box.appendChild(empty);
+    return;
+  }
+  var frag = document.createDocumentFragment();
+  for (var i = 0; i < list.length; i++) {
+    var line = document.createElement("div");
+    line.className = "wifi-loot__line";
+    line.textContent = list[i]; // credential text — textContent only
+    frag.appendChild(line);
+  }
+  box.appendChild(frag);
+}
+
+function wifiSectionTitle(text) {
+  var wrap = document.createElement("div");
+  wrap.className = "action-group";
+  var t = document.createElement("div");
+  t.className = "action-group__title";
+  t.textContent = text;
+  wrap.appendChild(t);
+  return wrap;
+}
+
+function wifiBtn(label, cls, handler) {
+  var b = document.createElement("button");
+  b.type = "button";
+  b.className = cls;
+  b.textContent = label;
+  b.addEventListener("click", function () {
+    if (b.disabled) return;
+    handler();
+  });
+  return b;
+}
+
+function buildWifiPanel(body) {
+  wifiSelected = {};
+  wifiAps = [];
+
+  // Inline status/error line (device busy / not armed / no target / ...).
+  var status = document.createElement("div");
+  status.id = "wifi-status";
+  status.className = "wifi-status";
+  status.setAttribute("aria-live", "polite");
+  body.appendChild(status);
+
+  // RECON — always enabled (recon stays available while DISARMED).
+  var recon = wifiSectionTitle("Recon");
+  var reconList = document.createElement("div");
+  reconList.className = "action-list";
+  reconList.appendChild(wifiBtn("Scan", "action action--recon wifi-scan", wifiScan));
+  reconList.appendChild(wifiBtn("Status", "action action--recon", wifiStatusShow));
+  reconList.appendChild(wifiBtn("Loot", "action action--recon", wifiLoot));
+  recon.appendChild(reconList);
+  body.appendChild(recon);
+
+  // AP list container (filled by Scan).
+  var apsSec = wifiSectionTitle("Access points");
+  var aps = document.createElement("div");
+  aps.id = "wifi-aps";
+  aps.className = "wifi-ap-list";
+  apsSec.appendChild(aps);
+  body.appendChild(apsSec);
+  renderApList([]);
+
+  // ATTACK — every button carries action--attack so the Plan-1 gate disables
+  // them whenever !(connected && armed). Stop is the exception (safety release).
+  var atk = wifiSectionTitle("Attack / TX");
+  var atkList = document.createElement("div");
+  atkList.className = "action-list";
+  atkList.appendChild(
+    wifiBtn("Deauth selected", "action action--attack", function () {
+      wifiAction("/api/wifi/deauth");
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Beacon", "action action--attack", function () {
+      wifiAction("/api/wifi/beacon");
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Evil-twin", "action action--attack", function () {
+      wifiAction("/api/wifi/evil");
+    })
+  );
+  atkList.appendChild(wifiBtn("Probe-sniff", "action action--attack", wifiSniff));
+
+  // secs input for Probe-sniff (default 30).
+  var secsWrap = document.createElement("label");
+  secsWrap.className = "wifi-secs-wrap";
+  secsWrap.appendChild(document.createTextNode("sniff secs"));
+  var secs = document.createElement("input");
+  secs.id = "wifi-secs";
+  secs.className = "wifi-secs";
+  secs.type = "number";
+  secs.min = "1";
+  secs.value = "30";
+  secsWrap.appendChild(secs);
+  atkList.appendChild(secsWrap);
+
+  // Stop: ungated safety release — NOT action--attack, stays reachable.
+  atkList.appendChild(
+    wifiBtn("Stop", "action action--stop wifi-stop", function () {
+      wifiAction("/api/wifi/stop", undefined, "stopped");
+    })
+  );
+  atk.appendChild(atkList);
+  body.appendChild(atk);
+
+  // LOOT view + explicit Clear (the only clearer).
+  var lootSec = wifiSectionTitle("Loot");
+  var lootLines = document.createElement("div");
+  lootLines.id = "wifi-loot-lines";
+  lootLines.className = "wifi-loot";
+  lootSec.appendChild(lootLines);
+  lootSec.appendChild(
+    wifiBtn("Clear loot", "action action--stop wifi-loot-clear", wifiLootClear)
+  );
+  body.appendChild(lootSec);
+  renderLoot([]);
 }
 
 function closeDrilldown() {

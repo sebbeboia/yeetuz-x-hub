@@ -99,3 +99,54 @@ def test_app_js_renders_device_state():
     assert "renderDevices" in app_js
     assert "rail__item--offline" in app_js
     assert "renderDevices(state.devices)" in app_js
+
+
+def _app_js() -> str:
+    with TestClient(_make_app(), base_url="http://localhost") as client:
+        return client.get("/app.js").text
+
+
+def test_wifi_drilldown_has_recon_and_scan():
+    # Tapping WiFi opens a drill-down with an always-on RECON group whose Scan
+    # control hits POST /api/wifi/scan and an AP-list container to render into.
+    app_js = _app_js()
+    assert "wifi-scan" in app_js, "missing WiFi scan control"
+    assert "/api/wifi/scan" in app_js
+    assert "wifi-aps" in app_js, "missing AP-list container"
+    # Status + Loot recon actions are wired too.
+    assert "/api/wifi/status" in app_js
+    assert "/api/wifi/loot" in app_js
+
+
+def test_wifi_drilldown_attack_buttons_are_gated():
+    # Attack buttons MUST carry the action--attack class the Plan-1 gate targets,
+    # so they disable whenever !(connected && armed). Each POSTs its endpoint.
+    app_js = _app_js()
+    assert "action--attack" in app_js, "attack buttons not tagged for gating"
+    for endpoint in ("/api/wifi/deauth", "/api/wifi/beacon", "/api/wifi/evil", "/api/wifi/sniff"):
+        assert endpoint in app_js, f"missing attack endpoint wiring: {endpoint}"
+    # The Plan-1 gate selects .action--attack and disables when disconnected/disarmed.
+    assert ".action--attack" in app_js
+
+
+def test_wifi_drilldown_select_and_stop():
+    # Selecting AP rows POSTs chosen indices; Stop is a reachable safety release.
+    app_js = _app_js()
+    assert "/api/wifi/select" in app_js
+    assert "/api/wifi/stop" in app_js
+
+
+def test_wifi_drilldown_loot_view_with_clear():
+    # A loot view lists credential lines with an explicit Clear control that is
+    # the ONLY clearer (POST /api/wifi/loot/clear), distinct from viewing loot.
+    app_js = _app_js()
+    assert "wifi-loot-clear" in app_js, "missing loot Clear control"
+    assert "/api/wifi/loot/clear" in app_js
+
+
+def test_wifi_drilldown_renders_device_fields_safely():
+    # Device-supplied AP/loot text must go in via textContent, never an
+    # innerHTML assignment/read (the XSS sink).
+    app_js = _app_js()
+    assert ".innerHTML" not in app_js, "innerHTML is an XSS risk for device fields"
+    assert "textContent" in app_js

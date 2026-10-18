@@ -530,3 +530,113 @@ body {
   cursor: not-allowed;
   filter: grayscale(0.6);
 }
+
+/* Stop / Clear: neutral safety controls (reachable while disarmed). */
+.action--stop {
+  border-left: 3px solid var(--warn);
+}
+
+/* ---- WiFi drill-down ----------------------------------------------------- */
+
+/* Inline status / error line (never innerHTML). */
+.wifi-status {
+  min-height: 18px;
+  margin-bottom: 8px;
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* AP list: scannable rows of tap-toggle targets. */
+.wifi-ap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.wifi-ap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-hot);
+  border-left: 3px solid var(--muted-2);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wifi-ap--sel {
+  border-left-color: var(--lime);
+  box-shadow: inset 0 0 0 1px var(--lime);
+}
+
+.wifi-ap__ssid {
+  font-weight: 700;
+  color: var(--lime);
+}
+
+.wifi-ap__meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.wifi-empty {
+  padding: 8px 4px;
+  font-size: 12px;
+  color: var(--muted-2);
+}
+
+/* Probe-sniff seconds input. */
+.wifi-secs-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wifi-secs {
+  width: 56px;
+  padding: 4px 6px;
+  border: 1px solid var(--border-hot);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+/* Loot view. */
+.wifi-loot {
+  max-height: 110px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-3);
+}
+
+.wifi-loot__line {
+  padding: 2px 4px;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px dotted var(--panel-2);
+}
