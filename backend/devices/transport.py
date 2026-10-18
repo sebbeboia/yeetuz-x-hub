@@ -30,6 +30,7 @@ class SerialTransport:
         import serial  # imported here so FakeTransport works without pyserial
 
         self._serial_error = serial.SerialException
+        self._buf = b""  # partial line carried over between read_line calls
         try:
             self._ser = serial.Serial(port=port, baudrate=baud, timeout=0)
         except serial.SerialException as exc:
@@ -44,12 +45,13 @@ class SerialTransport:
     def read_line(self, timeout: float) -> str | None:
         try:
             self._ser.timeout = timeout
-            raw = self._ser.readline()
+            self._buf += self._ser.readline()
         except self._serial_error as exc:
             raise TransportGone(str(exc)) from exc
-        if not raw:
-            return None
-        return raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        if not self._buf.endswith(b"\n"):
+            return None  # timed out mid-line; keep the partial for the next call
+        line, self._buf = self._buf, b""
+        return line.decode("utf-8", errors="replace").rstrip("\r\n")
 
     def close(self) -> None:
         self._ser.close()

@@ -16,3 +16,49 @@ def test_fake_transport_gone_raises():
     t.die()
     with pytest.raises(TransportGone):
         t.write_line("x")
+
+
+class _StubSerial:
+    """Stands in for serial.Serial: readline() pops scripted chunks, '' means timeout."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.timeout = None
+        self.is_open = True
+
+    def readline(self):
+        item = self.chunks.pop(0) if self.chunks else b""
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def write(self, data):
+        return len(data)
+
+    def close(self):
+        self.is_open = False
+
+
+def _serial_transport_with(monkeypatch, chunks):
+    import serial
+
+    stub = _StubSerial(chunks)
+    monkeypatch.setattr(serial, "Serial", lambda **kwargs: stub)
+    from backend.devices.transport import SerialTransport
+
+    return SerialTransport("/dev/fake")
+
+
+def test_serial_partial_line_before_timeout_returns_none_then_full_line(monkeypatch):
+    t = _serial_transport_with(monkeypatch, [b"model: fl", b"ipper\r\n"])
+    assert t.read_line(0.1) is None  # timed out mid-line: no partial returned
+    assert t.read_line(0.1) == "model: flipper"  # completed once newline arrives
+    assert t.read_line(0.1) is None  # nothing left
+
+
+def test_serial_exception_becomes_transport_gone(monkeypatch):
+    import serial
+
+    t = _serial_transport_with(monkeypatch, [serial.SerialException("unplugged")])
+    with pytest.raises(TransportGone):
+        t.read_line(0.1)
