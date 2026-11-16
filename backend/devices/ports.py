@@ -24,20 +24,28 @@ def identify_ports(
     """
     result: dict[DeviceKind, str] = {}
     taken: set[str] = set()
-    for kind, probe in probes.items():
-        for port in candidates:
-            if port in taken:
-                continue
-            try:
-                transport = opener(port)
-            except TransportGone:
-                continue
-            try:
-                matched = bool(probe(transport))
-            finally:
+    # One transport per candidate, opened lazily at most once (re-opening can
+    # reset boards via DTR); None marks a port that raised TransportGone.
+    opened: dict[str, Transport | None] = {}
+    try:
+        for kind, probe in probes.items():
+            for port in candidates:
+                if port in taken:
+                    continue
+                if port not in opened:
+                    try:
+                        opened[port] = opener(port)
+                    except TransportGone:
+                        opened[port] = None
+                transport = opened[port]
+                if transport is None:
+                    continue
+                if probe(transport):
+                    result[kind] = port
+                    taken.add(port)
+                    break
+    finally:
+        for transport in opened.values():
+            if transport is not None:
                 transport.close()
-            if matched:
-                result[kind] = port
-                taken.add(port)
-                break
     return result

@@ -18,8 +18,10 @@ class _Opener:
     def __init__(self, gone=()):
         self.gone = set(gone)
         self.opened = []
+        self.calls = {}
 
     def __call__(self, port):
+        self.calls[port] = self.calls.get(port, 0) + 1
         if port in self.gone:
             raise TransportGone(port)
         t = _T(port)
@@ -70,4 +72,13 @@ def test_transport_closed_even_if_probe_raises():
         raise RuntimeError("x")
     with pytest.raises(RuntimeError):
         identify_ports(["/dev/A"], {DeviceKind.ESP: boom}, opener=op)
+    assert all(not t.is_open for t in op.opened)
+
+
+def test_each_candidate_opened_at_most_once():
+    op = _Opener(gone=["/dev/C"])
+    probes = {DeviceKind.ESP: _probe("/dev/B"), DeviceKind.FLIPPER: _probe("/dev/A")}
+    out = identify_ports(["/dev/A", "/dev/B", "/dev/C"], probes, opener=op)
+    assert out == {DeviceKind.ESP: "/dev/B", DeviceKind.FLIPPER: "/dev/A"}
+    assert all(n == 1 for n in op.calls.values())
     assert all(not t.is_open for t in op.opened)
