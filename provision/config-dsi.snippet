@@ -43,3 +43,31 @@ display_lcd_rotate=1
 # dtoverlay=vc4-kms-dsi-waveshare-800x480,invx,invy
 # dtoverlay=vc4-kms-dsi-waveshare-800x480,swapxy
 # =======================================================================
+
+# === 7" 1024x600 DSI panel variant (ALTERNATIVE to the 5" 800x480 above) ===
+# Use this INSTEAD of the 800x480 dtoverlay line above — never enable both.
+# All lines below are COMMENTED OUT on purpose: the exact overlay name depends
+# on the panel, so nothing here is applied until you confirm and uncomment it.
+#
+# !!! CONFIRM YOUR EXACT 7" PANEL MODEL BEFORE UNCOMMENTING !!!
+#   * Waveshare 7inch DSI LCD (C) (1024x600) ... vc4-kms-dsi-waveshare-panel
+#       (newer Bookworm firmware: `dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inch`;
+#        older: `vc4-kms-dsi-7inch`, or Waveshare's own .dtbo from the wiki)
+#   * Other 7" / 1024x600 DSI panels ........... different overlay — see wiki
+# Confirm with `ls /boot/firmware/overlays | grep -i dsi` and the product wiki;
+# the name/parameters above are an EXAMPLE, not a verified default.
+#
+# --- 1024x600 overlay example (uncomment ONE after confirming) ---
+# dtoverlay=vc4-kms-v3d
+# dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inch
+#
+# --- 1024x600 landscape rotation (KMS: kernel cmdline, NOT display_lcd_rotate) ---
+# Add to the single line in /boot/firmware/cmdline.txt (do not add a new line):
+#   video=DSI-1:1024x600@60,rotate=90
+# Adjust rotate= to 0/90/180/270 for your mounting and verify on the Pi; the
+# legacy `display_lcd_rotate` knob above is likely a no-op under KMS.
+#
+# --- Touch rotation for the 7" overlay (only if touch is mirrored/rotated) ---
+# dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inch,invx,invy
+# dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inch,swapxy
+# =======================================================================
