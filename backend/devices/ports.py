@@ -24,28 +24,43 @@ def identify_ports(
     """
     result: dict[DeviceKind, str] = {}
     taken: set[str] = set()
-    # One transport per candidate, opened lazily at most once (re-opening can
-    # reset boards via DTR); None marks a port that raised TransportGone.
-    opened: dict[str, Transport | None] = {}
+    # Only successful opens are cached, so a port is opened at most once (re-opening
+    # can reset boards via DTR). A failed open caches nothing and may be retried.
+    opened: dict[str, Transport] = {}
+    used: set[str] = set()  # ports already handed to a probe once
     try:
         for kind, probe in probes.items():
             for port in candidates:
                 if port in taken:
                     continue
-                if port not in opened:
-                    try:
-                        opened[port] = opener(port)
-                    except TransportGone:
-                        opened[port] = None
-                transport = opened[port]
+                transport = opened.get(port)
                 if transport is None:
-                    continue
+                    try:
+                        transport = opener(port)
+                    except TransportGone:
+                        continue
+                    opened[port] = transport
+                elif port in used:
+                    # Drop bytes a previous probe left behind so they cannot
+                    # make this kind's probe match the wrong device.
+                    try:
+                        transport.reset_input()
+                    except TransportGone:
+                        del opened[port]
+                        try:
+                            transport.close()
+                        except Exception:
+                            pass
+                        continue
+                used.add(port)
                 if probe(transport):
                     result[kind] = port
                     taken.add(port)
                     break
     finally:
         for transport in opened.values():
-            if transport is not None:
+            try:
                 transport.close()
+            except Exception:
+                pass
     return result

@@ -9,6 +9,10 @@ class _T:
     def __init__(self, port):
         self.port = port
         self.is_open = True
+        self.events = []
+
+    def reset_input(self):
+        self.events.append('reset')
 
     def close(self):
         self.is_open = False
@@ -80,5 +84,55 @@ def test_each_candidate_opened_at_most_once():
     probes = {DeviceKind.ESP: _probe("/dev/B"), DeviceKind.FLIPPER: _probe("/dev/A")}
     out = identify_ports(["/dev/A", "/dev/B", "/dev/C"], probes, opener=op)
     assert out == {DeviceKind.ESP: "/dev/B", DeviceKind.FLIPPER: "/dev/A"}
-    assert all(n == 1 for n in op.calls.values())
+    assert op.calls["/dev/A"] == 1 and op.calls["/dev/B"] == 1
+    assert all(not t.is_open for t in op.opened)
+
+
+def test_reset_input_before_probe_on_reused_transport():
+    op = _Opener()
+    seen = {}
+
+    def mk(kind):
+        def probe(t):
+            seen.setdefault(kind, []).append(list(t.events))
+            t.events.append("probe")
+            return False
+        return probe
+
+    probes = {DeviceKind.ESP: mk(DeviceKind.ESP), DeviceKind.FLIPPER: mk(DeviceKind.FLIPPER)}
+    identify_ports(["/dev/A"], probes, opener=op)
+    assert seen[DeviceKind.ESP] == [[]]  # first probe: no reset
+    assert seen[DeviceKind.FLIPPER] == [["probe", "reset"]]
+
+
+def test_failed_open_retried_for_later_kind():
+    state = {"n": 0}
+    good = _Opener()
+
+    def flaky(port):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise TransportGone(port)
+        return good(port)
+
+    probes = {DeviceKind.ESP: _probe("/dev/A"), DeviceKind.FLIPPER: _probe("/dev/A")}
+    out = identify_ports(["/dev/A"], probes, opener=flaky)
+    assert out == {DeviceKind.FLIPPER: "/dev/A"}
+    assert good.calls["/dev/A"] == 1
+
+
+def test_one_failing_close_does_not_skip_others():
+    op = _Opener()
+    orig = _T.close
+
+    def bad_close(self):
+        orig(self)
+        if self.port == "/dev/A":
+            raise OSError("boom")
+
+    _T.close = bad_close
+    try:
+        identify_ports(["/dev/A", "/dev/B"], {DeviceKind.ESP: _probe(), DeviceKind.FLIPPER: _probe()}, opener=op)
+    finally:
+        _T.close = orig
     assert all(not t.is_open for t in op.opened)
