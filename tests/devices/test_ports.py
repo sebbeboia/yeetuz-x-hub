@@ -136,3 +136,21 @@ def test_one_failing_close_does_not_skip_others():
     finally:
         _T.close = orig
     assert all(not t.is_open for t in op.opened)
+
+
+def test_reset_input_transport_gone_drops_and_closes_port():
+    class _Gone(_T):
+        def reset_input(self):
+            raise TransportGone(self.port)
+
+    made = []
+
+    def opener(port):
+        t = _Gone(port)
+        made.append(t)
+        return t
+
+    probes = {DeviceKind.ESP: _probe(), DeviceKind.FLIPPER: _probe("/dev/A")}
+    out = identify_ports(["/dev/A"], probes, opener=opener)
+    assert out == {}  # second probe never ran on the dropped port
+    assert len(made) == 1 and not made[0].is_open

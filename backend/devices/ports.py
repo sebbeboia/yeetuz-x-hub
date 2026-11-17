@@ -4,10 +4,13 @@ Two USB-serial boards can share a VID:PID, so the /dev path alone does not say
 which device is which. Each candidate is opened and asked via a liveness probe.
 """
 
+import logging
 from collections.abc import Callable
 
 from backend.devices.transport import Transport, TransportGone
 from backend.models import DeviceKind
+
+logger = logging.getLogger(__name__)
 
 
 def identify_ports(
@@ -50,7 +53,7 @@ def identify_ports(
                         try:
                             transport.close()
                         except Exception:
-                            pass
+                            logger.debug("closing transport for %s failed", port, exc_info=True)
                         continue
                 used.add(port)
                 if probe(transport):
@@ -58,9 +61,9 @@ def identify_ports(
                     taken.add(port)
                     break
     finally:
-        for transport in opened.values():
+        for port, transport in opened.items():
             try:
                 transport.close()
             except Exception:
-                pass
+                logger.debug("closing transport for %s failed", port, exc_info=True)
     return result

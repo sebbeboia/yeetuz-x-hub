@@ -57,7 +57,9 @@ display_lcd_rotate=1
 # Confirm with `ls /boot/firmware/overlays | grep -i dsi` and the product wiki;
 # the name/parameters above are an EXAMPLE, not a verified default.
 #
-# --- 1024x600 overlay example (uncomment ONE after confirming) ---
+# --- 1024x600 overlay example (after confirming: uncomment the panel overlay,
+#     exactly one; uncomment vc4-kms-v3d ONLY if not already enabled elsewhere
+#     in config.txt — it is a prerequisite, not an alternative) ---
 # dtoverlay=vc4-kms-v3d
 # dtoverlay=vc4-kms-dsi-waveshare-panel,7_0_inch
 #
