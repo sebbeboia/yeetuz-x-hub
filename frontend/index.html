@@ -2,9 +2,12 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <!-- device-width so the width media query sees the real panel: 1024 on the
+         7" build (three columns + aside), 800 on the 5" build (two columns +
+         overlay fallback). -->
     <meta
       name="viewport"
-      content="width=800, height=480, initial-scale=1, maximum-scale=1, user-scalable=no"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
     />
     <title>YEETUZ-X Hub</title>
     <link rel="stylesheet" href="theme.css" />
@@ -91,7 +94,9 @@
           </div>
         </section>
 
-        <!-- Drill-down placeholder (real actions land in Plans 2-5) -->
+        <!-- Overlay drill-down: the 800x480 (5") fallback below 960px. On the
+             7" build the category panel renders into the persistent aside
+             instead, so this stays hidden. -->
         <div id="drilldown" role="dialog" aria-modal="true" aria-hidden="true">
           <div class="drill__head">
             <span class="drill__title" id="drill-title">Category</span>
@@ -102,6 +107,16 @@
           <div class="drill__body" id="drill-body"></div>
         </div>
       </main>
+
+      <!-- Persistent right-hand action panel (7" 1024x600). Hidden below 960px,
+           where the overlay above takes over so the monitor is never covered. -->
+      <aside class="aside" id="aside" aria-label="Category actions">
+        <div class="aside__head">
+          <span class="aside__title" id="aside-title">Select a category</span>
+          <span class="aside__sub" id="aside-sub">recon stays live · attacks need ARMED</span>
+        </div>
+        <div class="aside__body" id="aside-body"></div>
+      </aside>
     </div>
 
     <script src="app.js"></script>

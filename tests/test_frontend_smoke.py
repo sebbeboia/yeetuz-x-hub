@@ -106,6 +106,45 @@ def _app_js() -> str:
         return client.get("/app.js").text
 
 
+def _theme_css() -> str:
+    with TestClient(_make_app(), base_url="http://localhost") as client:
+        return client.get("/theme.css").text
+
+
+# --- Task 7: 1024x600 three-column layout + persistent aside -----------------
+
+def test_index_has_persistent_aside():
+    # The 7" layout adds a persistent right-hand action panel; the narrow build
+    # keeps the overlay (#drilldown) as a fallback.
+    html = _index_html()
+    assert 'id="aside"' in html
+    assert 'id="aside-body"' in html
+    assert 'id="drilldown"' in html  # overlay kept for the 800x480 fallback
+
+
+def test_theme_has_three_column_grid_and_narrow_fallback():
+    css = _theme_css()
+    # A three-track grid (three values, including a minmax() aside track).
+    assert "grid-template-columns: 172px 1fr minmax(" in css
+    # The 800x480 (5") fallback hides the aside below 960px.
+    assert "max-width: 959px" in css
+    # The aside rules exist.
+    assert ".aside" in css
+
+
+def test_app_js_routes_by_viewport_width():
+    # The panel is rendered into the aside when wide, the overlay when narrow.
+    app_js = _app_js()
+    assert "min-width: 960px" in app_js
+    assert "panelTarget" in app_js
+
+
+def test_attack_buttons_still_gated_after_layout_change():
+    # The layout change must not drop the Plan-1 attack gate hook.
+    app_js = _app_js()
+    assert "action--attack" in app_js
+
+
 def test_wifi_drilldown_has_recon_and_scan():
     # Tapping WiFi opens a drill-down with an always-on RECON group whose Scan
     # control hits POST /api/wifi/scan and an AP-list container to render into.

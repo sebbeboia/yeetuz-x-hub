@@ -45,8 +45,8 @@ html,
 body {
   margin: 0;
   padding: 0;
-  width: 800px;
-  height: 480px;
+  width: 1024px;                 /* primary target: 7" 1024x600 DSI panel */
+  height: 600px;
   overflow: hidden;              /* kiosk: no horizontal/vertical page scroll */
   background: var(--bg);
   color: var(--text);
@@ -132,12 +132,12 @@ body {
 #app {
   display: grid;
   grid-template-rows: 54px 1fr;
-  grid-template-columns: 148px 1fr;
+  grid-template-columns: 172px 1fr minmax(0, 318px);
   grid-template-areas:
-    "topbar topbar"
-    "rail   main";
-  width: 800px;
-  height: 480px;
+    "topbar topbar topbar"
+    "rail   main   aside";
+  width: 1024px;
+  height: 600px;
   opacity: 0;
   transition: opacity 0.45s ease;
 }
@@ -424,6 +424,46 @@ body {
   text-transform: uppercase;
 }
 
+/* ---- Persistent action aside (7" 1024x600) ------------------------------- */
+
+.aside {
+  grid-area: aside;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+
+.aside__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.aside__title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--lime);
+  text-shadow: var(--glow);
+}
+
+.aside__sub {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--muted-2);
+  text-transform: uppercase;
+}
+
+.aside__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
 /* ---- Drill-down panel ---------------------------------------------------- */
 
 #drilldown {
@@ -639,4 +679,28 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   border-bottom: 1px dotted var(--panel-2);
+}
+
+/* ---- 800x480 (5") fallback ----------------------------------------------- */
+/* Below 960px the persistent aside is hidden and the category controls fall
+ * back to the overlay drill-down, so the original 5" build never regresses. */
+@media (max-width: 959px) {
+  html,
+  body {
+    width: 800px;
+    height: 480px;
+  }
+
+  #app {
+    grid-template-columns: 148px 1fr;
+    grid-template-areas:
+      "topbar topbar"
+      "rail   main";
+    width: 800px;
+    height: 480px;
+  }
+
+  .aside {
+    display: none;
+  }
 }

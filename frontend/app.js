@@ -384,13 +384,39 @@ function render(state) {
 /* Drill-down panel                                                           */
 /* -------------------------------------------------------------------------- */
 
+// On the 7" build (>=960px) the category controls render into the persistent
+// right-hand aside so the live monitor is never covered; below 960px they fall
+// back to the overlay drill-down. isWide() picks which; panelTarget() returns
+// the container the panel renderers (incl. the WiFi drill-down) build into.
+function isWide() {
+  try {
+    return window.matchMedia("(min-width: 960px)").matches;
+  } catch (e) {
+    return false; // no matchMedia (old kiosk): assume narrow/overlay.
+  }
+}
+
+function panelTarget() {
+  return isWide() ? $("aside-body") : $("drill-body");
+}
+
+function setPanelHeader(title) {
+  if (isWide()) {
+    if ($("aside-title")) $("aside-title").textContent = title;
+  } else if ($("drill-title")) {
+    $("drill-title").textContent = title;
+  }
+}
+
 function openDrilldown(categoryKey) {
   var cat = CATEGORIES[categoryKey];
   if (!cat) return;
   openCategory = categoryKey;
 
-  $("drill-title").textContent = cat.title;
-  var body = $("drill-body");
+  var wide = isWide();
+  setPanelHeader(cat.title);
+  var body = panelTarget();
+  if (!body) return;
   body.textContent = "";
 
   if (categoryKey === "wifi") {
@@ -420,9 +446,13 @@ function openDrilldown(categoryKey) {
   // Apply the current armed gate to the freshly-built buttons.
   renderArmed(STATE.armed);
 
-  var dd = $("drilldown");
-  dd.classList.add("open");
-  dd.setAttribute("aria-hidden", "false");
+  // Narrow build: raise the overlay. Wide build: the aside is always visible,
+  // so there is no overlay to open (the monitor stays on screen beside it).
+  if (!wide) {
+    var dd = $("drilldown");
+    dd.classList.add("open");
+    dd.setAttribute("aria-hidden", "false");
+  }
 
   // Reflect selection on the rail.
   var items = document.querySelectorAll(".rail__item");
