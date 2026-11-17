@@ -18,6 +18,7 @@ class DeviceKind(Enum):
     FLIPPER = "FLIPPER"
     ESP = "ESP"
     PICO = "PICO"
+    MARAUDER = "MARAUDER"
 
 
 class DeviceState(Enum):
