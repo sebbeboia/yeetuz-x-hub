@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # YEETUZ-X Hub — on-Pi installer.
 #
-# Run this ON the Raspberry Pi *after* flashing Raspberry Pi OS (64-bit,
-# Bookworm) and cloning/rsyncing this repo onto it. It is idempotent: every
-# step guards against duplicate work, so re-running it is safe.
+# Run this ON the Raspberry Pi *after* flashing a 64-bit Debian-based image —
+# Raspberry Pi OS (Bookworm) or Kali ARM — and cloning/rsyncing this repo onto
+# it. It auto-detects the owning user (pi, kali, …), the chromium binary name,
+# and the boot-config path, so it works across those images. It is idempotent:
+# every step guards against duplicate work, so re-running it is safe.
 #
 #   sudo ./provision/install.sh
 #
@@ -15,6 +17,9 @@
 #   4. Installs + selects the YEETUZ-X Plymouth boot theme.
 #   5. Installs + enables the systemd service (templated to this repo + user).
 #   6. Installs the Chromium kiosk autostart for the desktop session.
+#   7. Ensures the Pi boots into a graphical auto-login session so the kiosk
+#      actually starts (Raspberry Pi OS already does; Kali/others need it).
+#      Opt out with YEETUZX_NO_AUTOLOGIN=1 if you manage the session yourself.
 #
 # Nothing here reaches the network except apt + pip; the hub itself is fully
 # local and binds 127.0.0.1 only.
@@ -170,6 +175,40 @@ Exec=${SCRIPT_DIR}/kiosk.sh
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
+
+# --- 7. graphical auto-login so the kiosk session actually starts ------------
+# The kiosk autostart (step 6) only runs inside a logged-in graphical session.
+# Raspberry Pi OS auto-logins to the desktop; Kali ARM and other images usually
+# boot to a greeter or console, so the panel would sit at a login screen. Make
+# the Pi boot into a graphical auto-login session for RUN_USER. This is standard
+# for an unattended kiosk appliance; opt out with YEETUZX_NO_AUTOLOGIN=1.
+if [ "${YEETUZX_NO_AUTOLOGIN:-0}" = "1" ]; then
+    log "skipping graphical auto-login setup (YEETUZX_NO_AUTOLOGIN=1)"
+else
+    log "setting default boot target to graphical.target"
+    systemctl set-default graphical.target >/dev/null 2>&1 \
+        || warn "could not set graphical.target as default — set it manually"
+
+    if command -v lightdm >/dev/null 2>&1 || [ -d /etc/lightdm ]; then
+        # LightDM (Kali ARM's display manager): a conf.d drop-in is idempotent
+        # and overrides the greeter without editing the shipped lightdm.conf.
+        LIGHTDM_DROPIN="/etc/lightdm/lightdm.conf.d/90-yeetuz-x-autologin.conf"
+        log "configuring LightDM auto-login for ${RUN_USER}"
+        mkdir -p "$(dirname "${LIGHTDM_DROPIN}")"
+        cat >"${LIGHTDM_DROPIN}" <<EOF
+# YEETUZ-X Hub kiosk: auto-login so the dashboard session starts unattended.
+[Seat:*]
+autologin-user=${RUN_USER}
+autologin-user-timeout=0
+EOF
+        # Some images gate autologin behind an 'autologin' group.
+        if getent group autologin >/dev/null 2>&1; then
+            usermod -aG autologin "${RUN_USER}" || warn "could not add ${RUN_USER} to 'autologin' group"
+        fi
+    else
+        warn "no LightDM found — enable desktop auto-login for ${RUN_USER} yourself, or the kiosk waits at a login screen"
+    fi
+fi
 
 log "done. Reboot the Pi to boot into the YEETUZ-X Hub kiosk."
 log "verify against the checklist in ${REPO_DIR}/README.md"

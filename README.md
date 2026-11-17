@@ -57,6 +57,13 @@ loot/               capture/output folders (wifi/<ts>-<label>/ holds creds + cap
 > Prerequisite: the Pi is flashed and reachable — see `provision/FLASH-SD.md`
 > and the recorded hostname/IP/user there. Replace `pi@yeetuz-x-hub.local`
 > with your recorded values.
+>
+> **OS:** Raspberry Pi OS (64-bit Bookworm) is the primary target, but
+> `install.sh` also runs on **Kali ARM** (and other 64-bit Debian-based Pi
+> images): it auto-detects the user (`pi`/`kali`/…), the chromium binary, and
+> the boot-config path, and sets up graphical auto-login so the kiosk starts
+> (opt out with `YEETUZX_NO_AUTOLOGIN=1`). On Kali the user is `kali`, so the
+> repo lives at `/home/kali/yeetuz-x-hub`.
 
 **Option 0 — `deploy.sh` (recommended one-shot, run from the dev host):**
 
