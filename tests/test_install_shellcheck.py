@@ -20,7 +20,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PROVISION = REPO / "provision"
-SCRIPTS = [PROVISION / "install.sh", PROVISION / "kiosk.sh"]
+SCRIPTS = [PROVISION / "install.sh", PROVISION / "kiosk.sh", REPO / "deploy.sh"]
 
 
 def test_shell_scripts_exist():

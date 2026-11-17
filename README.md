@@ -58,6 +58,18 @@ loot/               capture/output folders (wifi/<ts>-<label>/ holds creds + cap
 > and the recorded hostname/IP/user there. Replace `pi@yeetuz-x-hub.local`
 > with your recorded values.
 
+**Option 0 — `deploy.sh` (recommended one-shot, run from the dev host):**
+
+```sh
+./deploy.sh pi@yeetuz-x-hub.local
+```
+
+Rsyncs the repo to the Pi (excluding `.venv`, `.git`, caches, and `loot/`), then
+runs `provision/install.sh` and reboots. Flags: `--dry-run` (preview only),
+`--no-install` (copy only), `--no-reboot`. Re-run it any time to push updates —
+the installer is idempotent. For the 7" panel it warns if the DSI overlay is
+still set to 5". `./deploy.sh --help` lists everything.
+
 **Option A — git clone on the Pi** (if the repo is reachable from the Pi):
 
 ```sh
