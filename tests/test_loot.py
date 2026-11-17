@@ -2,7 +2,12 @@ import json
 import re
 from pathlib import Path
 
-from backend.loot import save_action_log, save_wifi_loot
+from backend.loot import (
+    list_crackable,
+    save_action_log,
+    save_capture,
+    save_wifi_loot,
+)
 
 TS_RE = re.compile(r"^\d{8}-\d{6}")
 
@@ -88,3 +93,55 @@ def test_non_serializable_action_entry_raises_and_writes_nothing(tmp_path):
     with pytest.raises(TypeError):
         save_action_log({"job": object()}, base=tmp_path)
     assert not (tmp_path / "wifi" / "actions.log").exists()
+
+
+# --- Task 4: capture bytes + crack-readiness ---------------------------------
+
+def test_save_capture_writes_bytes_in_timestamped_dir(tmp_path):
+    out = save_capture(b"\x00pcap", "evil Get-2G", base=tmp_path)
+    assert out.is_dir()
+    assert out.parent == tmp_path / "wifi"
+    assert TS_RE.match(out.name)
+    assert out.name.endswith("-evil-get-2g")
+    assert (out / "capture.pcap").read_bytes() == b"\x00pcap"
+
+
+def test_save_capture_file_is_owner_only(tmp_path):
+    out = save_capture(b"x", "net", base=tmp_path)
+    assert oct((out / "capture.pcap").stat().st_mode & 0o777) == "0o600"
+    assert oct(out.stat().st_mode & 0o777) == "0o700"
+
+
+def test_save_capture_custom_ext(tmp_path):
+    out = save_capture(b"abc", "net", base=tmp_path, ext="hc22000")
+    assert (out / "capture.hc22000").read_bytes() == b"abc"
+
+
+def test_save_capture_same_second_same_label_does_not_clobber(tmp_path):
+    a = save_capture(b"first", "net", base=tmp_path)
+    b = save_capture(b"second", "net", base=tmp_path)
+    assert a != b
+    assert (a / "capture.pcap").read_bytes() == b"first"
+    assert (b / "capture.pcap").read_bytes() == b"second"
+
+
+def test_list_crackable_empty_when_absent_or_only_pcap(tmp_path):
+    assert list_crackable(tmp_path) == []  # no wifi/ dir at all
+    save_capture(b"\x00pcap", "net", base=tmp_path)  # only a .pcap exists
+    assert list_crackable(tmp_path) == []
+
+
+def test_list_crackable_finds_hc22000_anywhere_under_wifi(tmp_path):
+    cap = save_capture(b"\x00pcap", "net", base=tmp_path)
+    hc = cap / "net.hc22000"
+    hc.write_bytes(b"WPA*02*...")
+    found = list_crackable(tmp_path)
+    assert found == [hc]
+
+
+def test_list_crackable_is_sorted(tmp_path):
+    wifi = tmp_path / "wifi"
+    wifi.mkdir(parents=True)
+    (wifi / "b.hc22000").write_bytes(b"b")
+    (wifi / "a.hc22000").write_bytes(b"a")
+    assert [p.name for p in list_crackable(tmp_path)] == ["a.hc22000", "b.hc22000"]

@@ -52,6 +52,19 @@ def save_wifi_loot(lines: list[str], label: str, *, base: Path) -> Path:
     already exists (same second, same label) a numeric suffix is added so
     earlier evidence is never overwritten.
     """
+    target = _new_capture_dir(Path(base), label)
+    text = "".join(f"{_sanitize_line(line)}\n" for line in lines)
+    with _open_text(target / "creds.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC) as fh:
+        fh.write(text)
+    return target
+
+
+def _new_capture_dir(base: Path, label: str) -> Path:
+    """Create a fresh ``<base>/wifi/<UTC ts>-<slug>`` dir (0700), suffix on clash.
+
+    Shared by ``save_wifi_loot`` and ``save_capture`` so both get the same
+    collision-safe, slug-sanitized, owner-only directory.
+    """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     wifi_dir = Path(base) / "wifi"
     wifi_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
@@ -62,15 +75,38 @@ def save_wifi_loot(lines: list[str], label: str, *, base: Path) -> Path:
     while True:
         try:
             target.mkdir(mode=_DIR_MODE)
-            break
+            return target
         except FileExistsError:
             n += 1
             target = wifi_dir / f"{stem}-{n}"
 
-    text = "".join(f"{_sanitize_line(line)}\n" for line in lines)
-    with _open_text(target / "creds.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC) as fh:
-        fh.write(text)
+
+def save_capture(data: bytes, label: str, *, base: Path, ext: str = "pcap") -> Path:
+    """Write raw capture ``data`` to ``<base>/wifi/<UTC ts>-<slug>/capture.<ext>``.
+
+    Captures are evidence, so the directory is 0700 and the file 0600. A same-
+    second, same-label collision gets a numeric suffix (never overwrites). The
+    bytes are written verbatim (binary ``.pcap`` / ``.hc22000``). Returns the
+    capture directory so the caller can drop a converted ``.hc22000`` beside it.
+    """
+    target = _new_capture_dir(Path(base), label)
+    fd = os.open(target / f"capture.{ext}", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
+    with open(fd, "wb") as fh:
+        fh.write(data)
     return target
+
+
+def list_crackable(base: Path) -> list[Path]:
+    """Return the sorted list of ``*.hc22000`` files anywhere under ``<base>/wifi/``.
+
+    Empty when the wifi dir is absent or holds none. This is the sole signal for
+    enabling the LAB crack feature: a hashcat-ready hash exists, not merely a
+    connected radio.
+    """
+    wifi_dir = Path(base) / "wifi"
+    if not wifi_dir.is_dir():
+        return []
+    return sorted(wifi_dir.rglob("*.hc22000"))
 
 
 def save_action_log(entry: dict, *, base: Path) -> Path:
