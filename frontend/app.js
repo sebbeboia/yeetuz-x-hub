@@ -28,6 +28,7 @@ function initialState() {
     devices: [],
     events: [],
     connected: false,
+    crackable: 0, // # of hashcat-ready captures under loot/ (gates LAB crack)
   };
 }
 
@@ -49,12 +50,20 @@ function applyEvent(state, event) {
         devices: event.devices || [],
         events: [],
         connected: true,
+        crackable: typeof event.crackable === "number" ? event.crackable : 0,
       });
     case "status":
       return Object.assign({}, state, {
         armed: typeof event.armed === "boolean" ? event.armed : state.armed,
         devices: event.devices || state.devices,
       });
+    case "wifi":
+      // Live WiFi/Marauder side-channel frames. Only the crackable count feeds
+      // state (loot/action frames are advisory and handled by the fetch layer).
+      if (typeof event.crackable === "number") {
+        return Object.assign({}, state, { crackable: event.crackable });
+      }
+      return state;
     case "events": {
       var incoming = Array.isArray(event.events) ? event.events : [];
       if (incoming.length === 0) {
@@ -289,11 +298,26 @@ function renderLink(connected) {
 /* Which satellite backs each rail category. ESP->WiFi, Flipper->Sub-GHz and
  * NFC/RFID, Pico->HW. Nett and LAB are Pi-side and are always available. */
 var CATEGORY_DEVICE = {
-  wifi: "ESP",
+  wifi: ["ESP", "MARAUDER"], // two radios under one tile: online if EITHER is up
   subghz: "FLIPPER",
   nfc: "FLIPPER",
   hw: "PICO",
 };
+
+// Current device state for one kind from the latest snapshot ("READY"/"BUSY"/
+// "UNAVAILABLE"/"DISCONNECTED"), or null when it is not in the snapshot.
+function deviceState(kind) {
+  var list = STATE.devices || [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && list[i].kind === kind) return list[i].state;
+  }
+  return null;
+}
+
+function deviceOnline(kind) {
+  var s = deviceState(kind);
+  return s === "READY" || s === "BUSY";
+}
 
 // Surface per-device connection state on the rail: a category whose satellite
 // is DISCONNECTED/UNAVAILABLE (or absent from the snapshot) is dimmed and its
@@ -319,13 +343,22 @@ function renderDevices(devices) {
       }
       continue;
     }
-    var state = states[kind]; // undefined => not registered / not present
-    var offline = state !== "READY" && state !== "BUSY";
+    // A tile may be backed by one kind or several (WiFi: ESP + Marauder). It is
+    // online when ANY backing device is READY/BUSY.
+    var kinds = Array.isArray(kind) ? kind : [kind];
+    var online = false;
+    var titles = [];
+    for (var kk = 0; kk < kinds.length; kk++) {
+      var st = states[kinds[kk]]; // undefined => not registered / not present
+      if (st === "READY" || st === "BUSY") online = true;
+      titles.push(kinds[kk] + ": " + (st || "DISCONNECTED"));
+    }
+    var offline = !online;
     if (offline) item.classList.add("rail__item--offline");
     else item.classList.remove("rail__item--offline");
     if (dot) {
       dot.className = "rail__status rail__status--" + (offline ? "off" : "on");
-      dot.setAttribute("title", kind + ": " + (state || "DISCONNECTED"));
+      dot.setAttribute("title", titles.join("  "));
     }
   }
 }
@@ -370,6 +403,15 @@ function eventRow(evt) {
   return row;
 }
 
+// Enable the LAB "Crack WPA" control iff there is real hashcat-ready loot. This
+// is deliberately NOT tied to the Marauder being connected — only to captured
+// .hc22000 evidence (STATE.crackable), so the button can't imply a crack is
+// possible when nothing has been captured.
+function renderCrack() {
+  var btn = document.querySelector(".lab-crack");
+  if (btn) btn.disabled = !(STATE.crackable > 0);
+}
+
 // Render everything driven by state. Idempotent.
 function render(state) {
   renderArmed(state.armed);
@@ -378,6 +420,7 @@ function render(state) {
   renderEvents(state.events);
   renderLink(state.connected);
   renderDevices(state.devices);
+  renderCrack();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -420,27 +463,14 @@ function openDrilldown(categoryKey) {
   body.textContent = "";
 
   if (categoryKey === "wifi") {
-    // WiFi has a live, backend-wired drill-down (scan / select / attack / loot).
+    // WiFi has a live, backend-wired drill-down (scan / select / attack / loot),
+    // with an ESP8266 <-> ESP32-Marauder source toggle.
     buildWifiPanel(body);
+  } else if (categoryKey === "lab") {
+    // LAB adds the loot-gated WPA crack control below the generic workbench.
+    buildLabPanel(body, cat);
   } else {
-    for (var g = 0; g < cat.groups.length; g++) {
-      var group = cat.groups[g];
-      var wrap = document.createElement("div");
-      wrap.className = "action-group";
-
-      var title = document.createElement("div");
-      title.className = "action-group__title";
-      title.textContent = group.title;
-      wrap.appendChild(title);
-
-      var list = document.createElement("div");
-      list.className = "action-list";
-      for (var a = 0; a < group.actions.length; a++) {
-        list.appendChild(actionButton(group.actions[a]));
-      }
-      wrap.appendChild(list);
-      body.appendChild(wrap);
-    }
+    buildGenericPanel(body, cat);
   }
 
   // Apply the current armed gate to the freshly-built buttons.
@@ -463,6 +493,53 @@ function openDrilldown(categoryKey) {
     );
   }
   storeSet("yx.lastCategory", categoryKey);
+}
+
+// Build the placeholder action groups for a category (recon/attack buttons).
+function buildGenericPanel(body, cat) {
+  for (var g = 0; g < cat.groups.length; g++) {
+    var group = cat.groups[g];
+    var wrap = document.createElement("div");
+    wrap.className = "action-group";
+
+    var title = document.createElement("div");
+    title.className = "action-group__title";
+    title.textContent = group.title;
+    wrap.appendChild(title);
+
+    var list = document.createElement("div");
+    list.className = "action-list";
+    for (var a = 0; a < group.actions.length; a++) {
+      list.appendChild(actionButton(group.actions[a]));
+    }
+    wrap.appendChild(list);
+    body.appendChild(wrap);
+  }
+}
+
+// LAB panel: the generic workbench groups plus the real, loot-gated WPA crack
+// control. The crack button is NOT an attack (it transmits nothing and is not
+// armed-gated) — it is enabled solely when STATE.crackable > 0 (real .hc22000
+// loot exists), driven by renderCrack().
+function buildLabPanel(body, cat) {
+  buildGenericPanel(body, cat);
+
+  var sec = wifiSectionTitle("WPA crack");
+  var list = document.createElement("div");
+  list.className = "action-list";
+  var crack = wifiBtn("Crack WPA (hashcat)", "action action--recon lab-crack", function () {
+    wifiAction("/api/lab/crack", undefined, "crack started");
+  });
+  list.appendChild(crack);
+  sec.appendChild(list);
+
+  var note = document.createElement("div");
+  note.className = "wifi-empty";
+  note.textContent = "enabled when a .hc22000 capture exists under loot/";
+  sec.appendChild(note);
+
+  body.appendChild(sec);
+  renderCrack(); // reflect the current crackable count immediately
 }
 
 function actionButton(action) {
@@ -499,6 +576,12 @@ var WIFI_ERR = {
 // indices are currently selected (an index map so toggles are O(1)).
 var wifiAps = [];
 var wifiSelected = {};
+// Which radio the WiFi panel currently drives, and the scan/select endpoints
+// that follow from it ("/api/wifi/*" for the ESP8266, "/api/marauder/*" for the
+// ESP32 Marauder). The attack buttons set their own paths per source.
+var wifiSource = "esp";
+var wifiScanPath = "/api/wifi/scan";
+var wifiSelectPath = "/api/wifi/select";
 
 // Set the inline status line via textContent. Never throws.
 function wifiSay(msg) {
@@ -556,7 +639,7 @@ function wifiAction(path, body, okMsg) {
 
 function wifiScan() {
   wifiSay("scanning…");
-  wifiFetch("/api/wifi/scan")
+  wifiFetch(wifiScanPath)
     .then(function (res) {
       if (wifiFailed(res)) {
         // Keep the prior AP list on a failed scan — don't wipe it.
@@ -644,7 +727,7 @@ function wifiToggleAp(idx, row) {
   indices.sort(function (a, b) {
     return a - b;
   });
-  wifiFetch("/api/wifi/select", { indices: indices })
+  wifiFetch(wifiSelectPath, { indices: indices })
     .then(function (res) {
       if (wifiFailed(res)) wifiSay(wifiErr(res));
     })
@@ -747,16 +830,77 @@ function wifiBtn(label, cls, handler) {
   return b;
 }
 
+// WiFi panel = a source toggle (ESP8266 / Marauder) over the selected radio's
+// controls. Switching source rebuilds the panel into the same container.
 function buildWifiPanel(body) {
   wifiSelected = {};
   wifiAps = [];
 
-  // Inline status/error line (device busy / not armed / no target / ...).
+  buildSourceToggle(body);
+
+  // Inline status/error line, shared by both source panels.
   var status = document.createElement("div");
   status.id = "wifi-status";
   status.className = "wifi-status";
   status.setAttribute("aria-live", "polite");
   body.appendChild(status);
+
+  if (wifiSource === "marauder") {
+    buildMarauderPanel(body);
+  } else {
+    buildEspPanel(body);
+  }
+}
+
+// The ESP8266 <-> ESP32-Marauder radio toggle. A source whose backing device is
+// offline is disabled (you can't drive a radio that isn't there).
+function buildSourceToggle(body) {
+  var wrap = document.createElement("div");
+  wrap.className = "src-toggle";
+  var sources = [
+    { key: "esp", label: "ESP8266", kind: "ESP" },
+    { key: "marauder", label: "Marauder", kind: "MARAUDER" },
+  ];
+  for (var i = 0; i < sources.length; i++) {
+    (function (src) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "src-btn" + (wifiSource === src.key ? " src-btn--on" : "");
+      b.textContent = src.label;
+      b.setAttribute("aria-pressed", wifiSource === src.key ? "true" : "false");
+      if (!deviceOnline(src.kind)) {
+        b.disabled = true;
+        b.title = src.kind + " offline";
+      }
+      b.addEventListener("click", function () {
+        if (b.disabled || wifiSource === src.key) return;
+        wifiSource = src.key;
+        body.textContent = "";
+        buildWifiPanel(body);
+        renderArmed(STATE.armed); // re-apply the attack gate to new buttons
+      });
+      wrap.appendChild(b);
+    })(sources[i]);
+  }
+  body.appendChild(wrap);
+}
+
+// Shared AP-list section (scan fills it; rows toggle selection).
+function buildApListSection(body) {
+  var apsSec = wifiSectionTitle("Access points");
+  var aps = document.createElement("div");
+  aps.id = "wifi-aps";
+  aps.className = "wifi-ap-list";
+  apsSec.appendChild(aps);
+  body.appendChild(apsSec);
+  renderApList([]);
+}
+
+// --- ESP8266 pentool panel (Plan 2) ------------------------------------------
+
+function buildEspPanel(body) {
+  wifiScanPath = "/api/wifi/scan";
+  wifiSelectPath = "/api/wifi/select";
 
   // RECON — always enabled (recon stays available while DISARMED).
   var recon = wifiSectionTitle("Recon");
@@ -768,14 +912,7 @@ function buildWifiPanel(body) {
   recon.appendChild(reconList);
   body.appendChild(recon);
 
-  // AP list container (filled by Scan).
-  var apsSec = wifiSectionTitle("Access points");
-  var aps = document.createElement("div");
-  aps.id = "wifi-aps";
-  aps.className = "wifi-ap-list";
-  apsSec.appendChild(aps);
-  body.appendChild(apsSec);
-  renderApList([]);
+  buildApListSection(body);
 
   // ATTACK — every button carries action--attack so the Plan-1 gate disables
   // them whenever !(connected && armed). Stop is the exception (safety release).
@@ -832,6 +969,90 @@ function buildWifiPanel(body) {
   );
   body.appendChild(lootSec);
   renderLoot([]);
+}
+
+// --- ESP32 Marauder panel (Plan 3) -------------------------------------------
+// Adds a Capture -> LAB group: clientless PMKID (recon, runs disarmed) and
+// deauth Handshake (attack, armed-gated). A successful capture lights the LAB
+// "Crack WPA" button via the crackable count.
+
+function buildMarauderPanel(body) {
+  wifiScanPath = "/api/marauder/scan";
+  wifiSelectPath = "/api/marauder/select";
+
+  // RECON.
+  var recon = wifiSectionTitle("Recon");
+  var reconList = document.createElement("div");
+  reconList.className = "action-list";
+  reconList.appendChild(wifiBtn("Scan APs", "action action--recon wifi-scan", wifiScan));
+  reconList.appendChild(
+    wifiBtn("Wardrive", "action action--recon", function () {
+      wifiAction("/api/marauder/wardrive", undefined, "wardrive running");
+    })
+  );
+  reconList.appendChild(
+    wifiBtn("Packet monitor", "action action--recon", function () {
+      wifiAction("/api/marauder/monitor", undefined, "monitoring");
+    })
+  );
+  recon.appendChild(reconList);
+  body.appendChild(recon);
+
+  buildApListSection(body);
+
+  // CAPTURE -> LAB: PMKID (recon, clientless) + Handshake (attack, deauth).
+  var cap = wifiSectionTitle("Capture → LAB");
+  var capList = document.createElement("div");
+  capList.className = "action-list";
+  capList.appendChild(
+    wifiBtn("PMKID (clientless)", "action action--recon", function () {
+      wifiAction("/api/marauder/pmkid", {}, "capturing PMKID");
+    })
+  );
+  capList.appendChild(
+    wifiBtn("Handshake (deauth)", "action action--attack", function () {
+      wifiAction("/api/marauder/handshake", {}, "capturing handshake");
+    })
+  );
+  cap.appendChild(capList);
+  body.appendChild(cap);
+
+  // ATTACK / TX — all gated via action--attack.
+  var atk = wifiSectionTitle("Attack / TX");
+  var atkList = document.createElement("div");
+  atkList.className = "action-list";
+  atkList.appendChild(
+    wifiBtn("Deauth selected", "action action--attack", function () {
+      wifiAction("/api/marauder/deauth");
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Beacon spam", "action action--attack", function () {
+      wifiAction("/api/marauder/beacon", { mode: "r" });
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Probe flood", "action action--attack", function () {
+      wifiAction("/api/marauder/probe");
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Rickroll beacon", "action action--attack", function () {
+      wifiAction("/api/marauder/rickroll");
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Evil portal", "action action--attack", function () {
+      wifiAction("/api/marauder/evil", { html: "" });
+    })
+  );
+  atkList.appendChild(
+    wifiBtn("Stop", "action action--stop", function () {
+      wifiAction("/api/marauder/stop", undefined, "stopped");
+    })
+  );
+  atk.appendChild(atkList);
+  body.appendChild(atk);
 }
 
 function closeDrilldown() {

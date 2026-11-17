@@ -11,8 +11,11 @@ screen is verified on the Pi in Task 10. It deliberately points ``frontend_dir``
 at the real directory so the shipped HTML (not a fixture) is what is checked.
 """
 
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -143,6 +146,53 @@ def test_attack_buttons_still_gated_after_layout_change():
     # The layout change must not drop the Plan-1 attack gate hook.
     app_js = _app_js()
     assert "action--attack" in app_js
+
+
+# --- Task 8: WiFi source toggle, capture group, loot-gated crack ------------
+
+def test_app_js_has_source_toggle_and_marauder_endpoints():
+    app_js = _app_js()
+    assert "src-toggle" in app_js
+    assert "src-btn" in app_js
+    assert "/api/marauder/" in app_js
+    # The capture group's two endpoints (clientless PMKID + deauth handshake).
+    assert "/api/marauder/pmkid" in app_js
+    assert "/api/marauder/handshake" in app_js
+
+
+def test_app_js_has_loot_gated_crack_control():
+    app_js = _app_js()
+    assert "/api/lab/crack" in app_js
+    # The crack button is gated on the crackable count, not on radio presence.
+    assert "crackable" in app_js
+
+
+APP_JS = Path(__file__).resolve().parent.parent / "frontend" / "app.js"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_reducer_tracks_crackable_count():
+    # Pure-reducer assertions, run in node against the real app.js exports:
+    #   initialState().crackable === 0
+    #   a snapshot sets crackable
+    #   a {"type":"wifi","crackable":n} frame updates it
+    script = (
+        "const m = require(process.argv[1]);"
+        "const a = require('assert');"
+        "a.strictEqual(m.initialState().crackable, 0);"
+        "a.strictEqual("
+        "  m.applyEvent(m.initialState(), {type:'snapshot', crackable:2,"
+        "    armed:false, power:{}, summary:{}, devices:[]}).crackable, 2);"
+        "const s = m.initialState();"
+        "a.strictEqual(m.applyEvent(s, {type:'wifi', crackable:3}).crackable, 3);"
+        "console.log('OK');"
+    )
+    out = subprocess.run(
+        ["node", "-e", script, str(APP_JS)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert out.returncode == 0, out.stderr
+    assert "OK" in out.stdout
 
 
 def test_wifi_drilldown_has_recon_and_scan():
