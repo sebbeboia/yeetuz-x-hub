@@ -61,9 +61,17 @@ loot/               capture/output folders (wifi/<ts>-<label>/ holds creds + cap
 > **OS:** Raspberry Pi OS (64-bit Bookworm) is the primary target, but
 > `install.sh` also runs on **Kali ARM** (and other 64-bit Debian-based Pi
 > images): it auto-detects the user (`pi`/`kali`/…), the chromium binary, and
-> the boot-config path, and sets up graphical auto-login so the kiosk starts
-> (opt out with `YEETUZX_NO_AUTOLOGIN=1`). On Kali the user is `kali`, so the
-> repo lives at `/home/kali/yeetuz-x-hub`.
+> the boot-config path. On Kali the user is `kali`, so the repo lives at
+> `/home/kali/yeetuz-x-hub`.
+>
+> **Auto-login (opt-in):** on images that boot to a greeter (Kali ARM), the
+> kiosk only appears after someone logs in. To start it unattended, run the
+> installer with `sudo YEETUZX_AUTOLOGIN=1 ./provision/install.sh`. This is
+> **off by default on purpose**: the kiosk account is sudo-capable, so
+> auto-login makes physical access to the panel equivalent to root. Enable it
+> only on a physically trusted appliance; for a hardened kiosk, run the desktop
+> session as a dedicated non-sudo user. Re-running without the flag removes the
+> auto-login drop-in again.
 
 **Option 0 — `deploy.sh` (recommended one-shot, run from the dev host):**
 

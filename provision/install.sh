@@ -17,9 +17,9 @@
 #   4. Installs + selects the YEETUZ-X Plymouth boot theme.
 #   5. Installs + enables the systemd service (templated to this repo + user).
 #   6. Installs the Chromium kiosk autostart for the desktop session.
-#   7. Ensures the Pi boots into a graphical auto-login session so the kiosk
-#      actually starts (Raspberry Pi OS already does; Kali/others need it).
-#      Opt out with YEETUZX_NO_AUTOLOGIN=1 if you manage the session yourself.
+#   7. OPTIONAL (YEETUZX_AUTOLOGIN=1): configures graphical auto-login so the
+#      kiosk starts unattended on images that boot to a greeter (e.g. Kali ARM).
+#      Off by default — it is a physical-access security tradeoff (see step 7).
 #
 # Nothing here reaches the network except apt + pip; the hub itself is fully
 # local and binds 127.0.0.1 only.
@@ -178,13 +178,18 @@ EOF
 
 # --- 7. graphical auto-login so the kiosk session actually starts ------------
 # The kiosk autostart (step 6) only runs inside a logged-in graphical session.
-# Raspberry Pi OS auto-logins to the desktop; Kali ARM and other images usually
-# boot to a greeter or console, so the panel would sit at a login screen. Make
-# the Pi boot into a graphical auto-login session for RUN_USER. This is standard
-# for an unattended kiosk appliance; opt out with YEETUZX_NO_AUTOLOGIN=1.
-if [ "${YEETUZX_NO_AUTOLOGIN:-0}" = "1" ]; then
-    log "skipping graphical auto-login setup (YEETUZX_NO_AUTOLOGIN=1)"
-else
+# Raspberry Pi OS auto-logins to the desktop; Kali ARM and other images boot to
+# a greeter or console, so the panel would wait at a login screen.
+#
+# Auto-login is OPT-IN (YEETUZX_AUTOLOGIN=1) because it is a real security
+# tradeoff: the account this kiosk runs as (pi/kali) is sudo-capable, so enabling
+# auto-login makes PHYSICAL ACCESS to the panel equivalent to that account — and
+# thus root via sudo. Turn it on only for an appliance whose physical access you
+# trust. For a hardened kiosk, run the desktop session as a dedicated
+# unprivileged user (no sudo) instead and point autologin-user at that account.
+AUTOLOGIN_DROPIN="/etc/lightdm/lightdm.conf.d/90-yeetuz-x-autologin.conf"
+if [ "${YEETUZX_AUTOLOGIN:-0}" = "1" ]; then
+    warn "AUTO-LOGIN ENABLED for '${RUN_USER}': physical access to this panel now equals this account (root via sudo). Enable only on a physically trusted appliance."
     log "setting default boot target to graphical.target"
     systemctl set-default graphical.target >/dev/null 2>&1 \
         || warn "could not set graphical.target as default — set it manually"
@@ -192,22 +197,31 @@ else
     if command -v lightdm >/dev/null 2>&1 || [ -d /etc/lightdm ]; then
         # LightDM (Kali ARM's display manager): a conf.d drop-in is idempotent
         # and overrides the greeter without editing the shipped lightdm.conf.
-        LIGHTDM_DROPIN="/etc/lightdm/lightdm.conf.d/90-yeetuz-x-autologin.conf"
-        log "configuring LightDM auto-login for ${RUN_USER}"
-        mkdir -p "$(dirname "${LIGHTDM_DROPIN}")"
-        cat >"${LIGHTDM_DROPIN}" <<EOF
-# YEETUZ-X Hub kiosk: auto-login so the dashboard session starts unattended.
-[Seat:*]
+        # Scoped to seat0 (the panel) only, not every seat.
+        log "configuring LightDM auto-login for ${RUN_USER} (seat0 only)"
+        mkdir -p "$(dirname "${AUTOLOGIN_DROPIN}")"
+        cat >"${AUTOLOGIN_DROPIN}" <<EOF
+# YEETUZ-X Hub kiosk auto-login (primary seat only). Delete this file — or
+# re-run install.sh with YEETUZX_AUTOLOGIN unset — to require a login again.
+[Seat:seat0]
 autologin-user=${RUN_USER}
 autologin-user-timeout=0
 EOF
-        # Some images gate autologin behind an 'autologin' group.
-        if getent group autologin >/dev/null 2>&1; then
-            usermod -aG autologin "${RUN_USER}" || warn "could not add ${RUN_USER} to 'autologin' group"
-        fi
     else
         warn "no LightDM found — enable desktop auto-login for ${RUN_USER} yourself, or the kiosk waits at a login screen"
     fi
+else
+    # Default / opt-out: revoke any auto-login a previous run installed, so
+    # turning the feature off actually removes the capability (no stale grant).
+    if [ -f "${AUTOLOGIN_DROPIN}" ]; then
+        log "removing previously-installed auto-login drop-in (auto-login not requested)"
+        rm -f "${AUTOLOGIN_DROPIN}"
+    fi
+    if getent group autologin >/dev/null 2>&1 && id -nG "${RUN_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx autologin; then
+        gpasswd -d "${RUN_USER}" autologin >/dev/null 2>&1 || true
+    fi
+    log "auto-login NOT enabled — the kiosk waits at the login screen until someone logs in."
+    log "to auto-start the panel unattended, re-run: sudo YEETUZX_AUTOLOGIN=1 ./provision/install.sh"
 fi
 
 log "done. Reboot the Pi to boot into the YEETUZ-X Hub kiosk."
