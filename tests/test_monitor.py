@@ -224,6 +224,66 @@ async def test_dead_at_boot_device_reconnects_on_tick():
     assert m.status(DeviceKind.ESP).state is DeviceState.READY
 
 
+# --- Task 5: the Marauder lane ----------------------------------------------
+
+
+class StubMarauder:
+    """Marauder adapter stand-in: probe() truthy, scan() returns sightings."""
+
+    def __init__(self, aps: list[ApSighting] | None = None) -> None:
+        self._aps = aps or []
+        self.scans = 0
+        self.probes = 0
+
+    def probe(self) -> str | None:
+        self.probes += 1
+        return "esp32-marauder"
+
+    def scan(self) -> list[ApSighting]:
+        self.scans += 1
+        return self._aps
+
+
+async def test_marauder_ready_emits_ap_events_tagged_marauder():
+    m = _manager(DeviceKind.MARAUDER)
+    marauder = StubMarauder([_ap("Nabo5G"), _ap("TestNet-A")])
+    monitor = LiveMonitor(m, StubEsp(), StubFlipper(), marauder=marauder)
+    events = await monitor.tick()
+    ap_events = [e for e in events if e.kind == "ap"]
+    assert len(ap_events) == 2
+    assert all(e.source is DeviceKind.MARAUDER for e in ap_events)
+    assert monitor.summary()["aps"] == 2
+    assert marauder.scans == 1
+
+
+async def test_busy_marauder_is_paused_not_polled():
+    m = _manager(DeviceKind.MARAUDER)
+    marauder = StubMarauder([_ap("ShouldNotAppear")])
+    m.acquire(DeviceKind.MARAUDER, "deauth").__enter__()
+    events = await LiveMonitor(m, StubEsp(), StubFlipper(), marauder=marauder).tick()
+    assert any(e.source is DeviceKind.MARAUDER and e.kind == "paused" for e in events)
+    assert not any(e.kind == "ap" for e in events)
+    assert marauder.scans == 0
+
+
+async def test_both_radios_feed_the_sweep():
+    m = _manager(DeviceKind.ESP, DeviceKind.MARAUDER)
+    esp = StubEsp([_ap("EspNet")])
+    marauder = StubMarauder([_ap("MarNet-A"), _ap("MarNet-B")])
+    monitor = LiveMonitor(m, esp, StubFlipper(), marauder=marauder)
+    events = await monitor.tick()
+    srcs = {e.source for e in events if e.kind == "ap"}
+    assert srcs == {DeviceKind.ESP, DeviceKind.MARAUDER}
+    assert monitor.summary()["aps"] == 3  # 1 ESP + 2 Marauder
+
+
+async def test_monitor_without_marauder_still_ticks():
+    # marauder=None keeps Plan-1/2 behavior (a MARAUDER lane simply never exists).
+    m = _manager(DeviceKind.ESP)
+    events = await LiveMonitor(m, StubEsp([_ap("X")]), StubFlipper()).tick()
+    assert any(e.kind == "ap" for e in events)
+
+
 async def test_ready_device_gone_then_reconnects():
     # READY -> TransportGone mid-sweep -> DISCONNECTED; after replug a later tick
     # reopens the SAME transport the adapter holds and returns it to READY.

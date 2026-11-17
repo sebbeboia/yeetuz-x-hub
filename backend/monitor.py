@@ -27,10 +27,11 @@ RF_WINDOW_SECONDS = 60.0  # trailing window for summary()'s rf_hits_60s
 class LiveMonitor:
     """Aggregates one passive sweep across all registered devices per tick()."""
 
-    def __init__(self, manager: DeviceManager, esp, flipper) -> None:
+    def __init__(self, manager: DeviceManager, esp, flipper, marauder=None) -> None:
         self._manager = manager
         self._esp = esp
         self._flipper = flipper
+        self._marauder = marauder
         self._last_sweep_aps: list[ApSighting] = []
         self._rf_hits: deque[float] = deque()  # ap-sighting timestamps, pruned to 60s
 
@@ -151,7 +152,8 @@ class LiveMonitor:
         # Answered: if it had gone silent, restore it to READY.
         self._manager.mark_available(kind)
 
-        if kind is DeviceKind.ESP:
+        if kind in (DeviceKind.ESP, DeviceKind.MARAUDER):
+            # Any scanning radio (ESP8266 or ESP32 Marauder) feeds the sweep.
             events: list[MonitorEvent] = []
             if prev_state is DeviceState.UNAVAILABLE:
                 # Surface the recovery in the live feed (an empty scan is valid).
@@ -160,7 +162,7 @@ class LiveMonitor:
                         source=kind, kind="link", label="connected", detail="", ts=now
                     )
                 )
-            for ap in await asyncio.to_thread(self._esp.scan):
+            for ap in await asyncio.to_thread(adapter.scan):
                 sweep_aps.append(ap)
                 events.append(
                     MonitorEvent(
@@ -187,6 +189,8 @@ class LiveMonitor:
         """Return the adapter whose probe()/scan() drives this device kind, or None."""
         if kind is DeviceKind.ESP:
             return self._esp
+        if kind is DeviceKind.MARAUDER:
+            return self._marauder
         if kind is DeviceKind.FLIPPER:
             return self._flipper
         return None
