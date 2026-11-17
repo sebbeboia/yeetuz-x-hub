@@ -18,15 +18,22 @@ from pathlib import Path
 
 import uvicorn
 
+import logging
+
 from backend.app import create_app
 from backend.devices.esp import EspAdapter
 from backend.devices.flipper import FlipperAdapter
 from backend.devices.manager import DeviceManager
-from backend.devices.transport import SerialTransport, Transport
+from backend.devices.marauder import MarauderAdapter
+from backend.devices.ports import identify_ports
+from backend.devices.transport import SerialTransport, Transport, TransportGone
+from backend.marauder import MarauderService
 from backend.models import DeviceKind
 from backend.monitor import LiveMonitor
 from backend.status import read_power
 from backend.wifi import WifiService
+
+logger = logging.getLogger(__name__)
 
 HOST = "127.0.0.1"
 PORT = 8080
@@ -36,9 +43,50 @@ PORT = 8080
 LOOT_BASE = Path(os.environ.get("YEETUZX_LOOT_DIR", Path(__file__).resolve().parent.parent / "loot"))
 
 # Serial ports are overridable so the hub adapts to whatever enumeration the Pi
-# gives the satellites. Defaults match the design (Flipper: ACM, ESP: USB).
+# gives the satellites. Defaults match the design (Flipper: ACM, ESP/Marauder:
+# USB). The ESP8266 and ESP32 Marauder can share a USB-serial VID:PID, so their
+# ports are disambiguated by a firmware PROBE (identify_ports), never by the
+# /dev path or enumeration order — the env values are only the candidate pool
+# plus the fallback each registers on when its probe finds nothing at boot.
 ESP_PORT = os.environ.get("YEETUZX_ESP_PORT", "/dev/ttyUSB0")
+MARAUDER_PORT = os.environ.get("YEETUZX_MARAUDER_PORT", "/dev/ttyUSB1")
 FLIPPER_PORT = os.environ.get("YEETUZX_FLIPPER_PORT", "/dev/ttyACM0")
+
+
+def _probe_identify() -> dict[DeviceKind, str]:
+    """Probe the candidate USB-serial ports to bind ESP vs MARAUDER by firmware.
+
+    Each candidate is opened once and asked: a ``ping``->``PONG`` answer is the
+    ESP8266 pentool; a Marauder-shaped ``channel`` reply is the ESP32 Marauder.
+    Every opened transport is closed by identify_ports. A candidate that cannot
+    be opened (device absent) is simply skipped. Returns {kind: port} for the
+    kinds that answered.
+    """
+
+    def esp_probe(t: Transport) -> bool:
+        # A probe that finds the port dead (device absent) must not match; let a
+        # TransportGone propagate so identify_ports skips that port for this kind.
+        return bool(EspAdapter(t).probe())
+
+    def marauder_probe(t: Transport) -> bool:
+        return bool(MarauderAdapter(t).probe())
+
+    def opener(port: str) -> Transport:
+        # SerialTransport swallows a boot-time open failure (is_open stays False)
+        # so construction never hard-fails; surface that here as TransportGone so
+        # identify_ports treats an absent port as skippable, not as a live probe.
+        t = SerialTransport(port)
+        if not t.is_open:
+            t.close()
+            raise TransportGone(f"{port} did not open")
+        return t
+
+    candidates = list(dict.fromkeys([ESP_PORT, MARAUDER_PORT]))  # de-dup, keep order
+    return identify_ports(
+        candidates,
+        {DeviceKind.ESP: esp_probe, DeviceKind.MARAUDER: marauder_probe},
+        opener=opener,
+    )
 
 
 def _register_serial(
@@ -68,21 +116,41 @@ def build_app():
     """Assemble the real manager, adapters, monitor, and FastAPI app."""
     manager = DeviceManager()
 
-    esp_transport = _register_serial(manager, DeviceKind.ESP, ESP_PORT)
+    # Firmware-probe the two USB-serial candidates (they may share a VID:PID),
+    # then register each on its identified port. A radio whose probe found
+    # nothing falls back to its configured default so it still registers
+    # DISCONNECTED and the monitor's recovery pass can reopen it when attached.
+    try:
+        identified = _probe_identify()
+    except Exception:  # noqa: BLE001 - a probe failure must not crash boot
+        logger.exception("USB probe-identify failed; using default port mapping")
+        identified = {}
+    esp_port = identified.get(DeviceKind.ESP, ESP_PORT)
+    marauder_port = identified.get(DeviceKind.MARAUDER, MARAUDER_PORT)
+
+    esp_transport = _register_serial(manager, DeviceKind.ESP, esp_port)
+    marauder_transport = _register_serial(manager, DeviceKind.MARAUDER, marauder_port)
     flipper_transport = _register_serial(manager, DeviceKind.FLIPPER, FLIPPER_PORT)
 
     # Adapters only hold the transport; a None (absent device) is harmless
     # because the monitor skips any non-READY device before polling it.
     esp = EspAdapter(esp_transport)
+    marauder = MarauderAdapter(marauder_transport)
     flipper = FlipperAdapter(flipper_transport)
 
-    monitor = LiveMonitor(manager, esp, flipper)
+    monitor = LiveMonitor(manager, esp, flipper, marauder=marauder)
 
-    # The WiFi surface drives the same ESP adapter the monitor polls; the shared
-    # DeviceManager lease guarantees recon and attacks never collide on the port.
+    # Each radio's service drives the same adapter the monitor polls; the shared
+    # DeviceManager lease guarantees recon and attacks never collide on a port.
     wifi_service = WifiService(manager, esp)
+    marauder_service = MarauderService(manager, marauder)
     return create_app(
-        manager, monitor, read_power, wifi_service=wifi_service, loot_base=LOOT_BASE
+        manager,
+        monitor,
+        read_power,
+        wifi_service=wifi_service,
+        marauder_service=marauder_service,
+        loot_base=LOOT_BASE,
     )
 
 

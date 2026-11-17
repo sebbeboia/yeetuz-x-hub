@@ -367,3 +367,163 @@ def test_wifi_attack_rejects_cross_site_origin():
     assert resp.status_code == 403
     # Guard runs before the service, so the ESP is untouched.
     assert "deauth" not in esp.calls
+
+
+# --- Task 6: Marauder REST + crack endpoint + crackable snapshot ------------
+
+from backend.marauder import MarauderService  # noqa: E402
+
+
+class FakeMarauder:
+    """Marauder adapter stand-in recording every command it is given."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def scan(self) -> list[ApSighting]:
+        self.calls.append("scan")
+        return [ApSighting(ssid="Nabo5G", bssid="", channel=3, rssi=-57, enc="", clients=0)]
+
+    def select(self, indices) -> None:
+        self.calls.append(("select", list(indices)))
+
+    def deauth(self) -> str:
+        self.calls.append("deauth")
+        return "attack -t deauth"
+
+    def beacon(self, mode="r") -> str:
+        self.calls.append(("beacon", mode))
+        return f"attack -t beacon -{mode}"
+
+    def probe_flood(self) -> str:
+        self.calls.append("probe_flood")
+        return "attack -t probe"
+
+    def rickroll(self) -> str:
+        self.calls.append("rickroll")
+        return "attack -t rickroll"
+
+    def evil_portal(self, html="") -> str:
+        self.calls.append(("evil_portal", html))
+        return "evilportal -c start"
+
+    def wardrive(self) -> str:
+        self.calls.append("wardrive")
+        return "wardrive"
+
+    def packet_monitor(self) -> str:
+        self.calls.append("packet_monitor")
+        return "packetcount"
+
+    def capture_pmkid(self, channel=None, deauth=False, targeted=False) -> str:
+        self.calls.append(("capture_pmkid", channel, deauth, targeted))
+        return "sniffpmkid"
+
+    def stop(self) -> str:
+        self.calls.append("stop")
+        return "stopscan -f"
+
+
+def _make_marauder_app(loot_base=None):
+    """App wired to a REAL MarauderService over a FakeMarauder + real manager.
+
+    The manager registers the MARAUDER kind READY so the lease can be granted.
+    """
+    adapter = FakeMarauder()
+    manager = DeviceManager()
+    manager.register(DeviceKind.MARAUDER, _ready_factory)
+    svc = MarauderService(manager, adapter)
+    app = create_app(
+        manager,
+        FakeMonitor(),
+        lambda: _CLEAN_POWER,
+        tick_interval=0.01,
+        marauder_service=svc,
+        loot_base=loot_base,
+    )
+    return app, manager, adapter
+
+
+def test_marauder_scan_returns_ap_list():
+    app, _m, a = _make_marauder_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        body = client.post("/api/marauder/scan").json()
+    assert "aps" in body and body["aps"][0]["ssid"] == "Nabo5G"
+    assert "scan" in a.calls
+
+
+def test_marauder_handshake_disarmed_refused_and_adapter_untouched():
+    app, manager, a = _make_marauder_app()
+    assert manager.armed.armed is False
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/marauder/handshake", json={"channel": 6})
+    assert resp.status_code == 409
+    assert resp.json() == {"error": "not_armed"}
+    assert a.calls == []  # never commanded to deauth while disarmed (Review Focus)
+
+
+def test_marauder_handshake_armed_succeeds_with_deauth():
+    app, manager, a = _make_marauder_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/marauder/handshake", json={"channel": 6, "targeted": True})
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert a.calls == [("capture_pmkid", 6, True, True)]
+
+
+def test_marauder_pmkid_works_disarmed_clientless():
+    app, manager, a = _make_marauder_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/marauder/pmkid", json={"channel": 11})
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    # clientless: deauth flag is False.
+    assert a.calls == [("capture_pmkid", 11, False, False)]
+
+
+def test_marauder_deauth_rejects_cross_site_origin():
+    app, manager, a = _make_marauder_app()
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/arm")
+        resp = client.post("/api/marauder/deauth", headers={"origin": BAD_ORIGIN})
+    assert resp.status_code == 403
+    assert a.calls == []
+
+
+def test_status_payload_has_crackable_field(tmp_path):
+    app, _m, _a = _make_marauder_app(loot_base=tmp_path)
+    with TestClient(app, base_url="http://localhost") as client:
+        body = client.get("/api/status").json()
+    assert body["crackable"] == 0
+
+
+def test_lab_crack_no_loot_returns_400(tmp_path):
+    app, _m, _a = _make_marauder_app(loot_base=tmp_path)
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/lab/crack")
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "no_loot"}
+
+
+def test_lab_crack_with_loot_starts(tmp_path):
+    from backend.loot import save_capture
+
+    cap = save_capture(b"\x00", "net", base=tmp_path)
+    (cap / "net.hc22000").write_bytes(b"WPA*02*deadbeef")
+    app, _m, _a = _make_marauder_app(loot_base=tmp_path)
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/lab/crack")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert isinstance(body["started"], bool)  # True iff hashcat is present
+
+
+def test_lab_crack_without_loot_base_is_400():
+    # No loot_base configured -> nothing crackable -> clean 400, never a crash.
+    app, _m, _a = _make_marauder_app(loot_base=None)
+    with TestClient(app, base_url="http://localhost") as client:
+        resp = client.post("/api/lab/crack")
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "no_loot"}

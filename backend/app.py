@@ -33,6 +33,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
@@ -41,9 +43,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from backend.loot import save_wifi_loot
+from backend.loot import list_crackable, save_wifi_loot
+from backend.marauder import MarauderRefused
 from backend.models import PowerStatus
 from backend.wifi import WifiRefused
+
+# Both radios refuse through a reason-carrying exception; _attack maps either.
+_Refused = (WifiRefused, MarauderRefused)
 
 # A WiFi attack refusal maps onto an HTTP status by its machine-readable reason.
 # not_armed/busy/not_ready are "try again once the precondition holds" → 409;
@@ -94,6 +100,45 @@ async def _json(request: Request) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
+# A couple of common wordlist locations on Kali; the first that exists is used.
+# None of them are required — a crack with no wordlist still launches (hashcat
+# will prompt/exit) and the point here is the fire-and-forget local-compute hook.
+_WORDLISTS = (
+    "/usr/share/wordlists/rockyou.txt",
+    "/usr/share/wordlists/rockyou.txt.gz",
+)
+
+
+def _start_hashcat(crackable: list[Path]) -> bool:
+    """Best-effort: launch a detached hashcat WPA (mode 22000) run. Returns
+    whether a process was started.
+
+    Fire-and-forget by design — the hub does not block on or stream the crack.
+    If hashcat is not installed, or launching fails for any reason, it returns
+    False instead of raising, so the route degrades to ``started=False``.
+    """
+    hashcat = shutil.which("hashcat")
+    if hashcat is None or not crackable:
+        return False
+    cmd = [hashcat, "-m", "22000", str(crackable[0])]
+    for wl in _WORDLISTS:
+        if Path(wl).exists():
+            cmd.append(wl)
+            break
+    try:
+        subprocess.Popen(  # noqa: S603 - fixed argv, no shell, operator-local
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:  # noqa: BLE001 - a failed launch must never 500 the route
+        logger.exception("hashcat launch failed")
+        return False
+    return True
+
+
 def _enqueue(queue: "asyncio.Queue[dict[str, Any]]", message: dict[str, Any]) -> None:
     """Put ``message`` on a bounded queue, dropping the oldest entry if full.
 
@@ -120,6 +165,7 @@ def create_app(
     allowed_origins: Iterable[str] = DEFAULT_ALLOWED_ORIGINS,
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_HOSTS,
     wifi_service=None,
+    marauder_service=None,
     loot_base: Path | str | None = None,
 ) -> FastAPI:
     """Build the hub's FastAPI app around injected collaborators.
@@ -143,17 +189,42 @@ def create_app(
         if not origin_allowed(request.headers.get("origin")):
             raise HTTPException(status_code=403, detail="cross-origin request refused")
 
+    def crackable_count() -> int:
+        """Number of hashcat-ready captures under loot/ (0 when no loot_base)."""
+        if loot_base is None:
+            return 0
+        return len(list_crackable(Path(loot_base)))
+
     def status_payload() -> dict[str, Any]:
         return {
             "devices": [d.to_dict() for d in manager.all_status()],
             "power": power_source().to_dict(),
             "summary": monitor.summary(),
             "armed": manager.armed.armed,
+            "crackable": crackable_count(),
         }
 
     def broadcast(message: dict[str, Any]) -> None:
         for queue in clients:
             _enqueue(queue, message)
+
+    async def _attack(job: str, call, after=None) -> Any:
+        """Run a gated attack/hold, mapping a refusal onto a structured 4xx.
+
+        Shared by both radios: WifiRefused and MarauderRefused both carry a
+        ``.reason`` mapped via ``_REFUSAL_STATUS``. On success it broadcasts the
+        action and, when given, awaits ``after`` (e.g. a loot/crackable count
+        push). The blocking service call runs off the loop via to_thread.
+        """
+        try:
+            result = await asyncio.to_thread(call)
+        except _Refused as exc:
+            status = _REFUSAL_STATUS.get(exc.reason, 409)
+            return JSONResponse({"error": exc.reason}, status_code=status)
+        broadcast({"type": "wifi", "action": job, "ok": True, "result": result})
+        if after is not None:
+            await after()
+        return {"ok": True, "result": result}
 
     async def monitor_loop() -> None:
         """Tick the monitor on an interval and broadcast events + status deltas.
@@ -229,17 +300,6 @@ def create_app(
                 return
             broadcast({"type": "wifi", "loot": count})
 
-        async def _attack(job: str, call) -> Any:
-            """Run a gated attack, mapping WifiRefused onto a structured 4xx."""
-            try:
-                result = await asyncio.to_thread(call)
-            except WifiRefused as exc:
-                status = _REFUSAL_STATUS.get(exc.reason, 409)
-                return JSONResponse({"error": exc.reason}, status_code=status)
-            broadcast({"type": "wifi", "action": job, "ok": True, "result": result})
-            await _wifi_broadcast()
-            return {"ok": True, "result": result}
-
         @app.post("/api/wifi/scan", dependencies=[Depends(require_origin)])
         async def wifi_scan() -> dict[str, Any]:
             aps = await asyncio.to_thread(wifi_service.scan)
@@ -258,25 +318,25 @@ def create_app(
 
         @app.post("/api/wifi/deauth", dependencies=[Depends(require_origin)])
         async def wifi_deauth() -> Any:
-            return await _attack("deauth", wifi_service.deauth)
+            return await _attack("deauth", wifi_service.deauth, after=_wifi_broadcast)
 
         @app.post("/api/wifi/beacon", dependencies=[Depends(require_origin)])
         async def wifi_beacon() -> Any:
-            return await _attack("beacon", wifi_service.beacon)
+            return await _attack("beacon", wifi_service.beacon, after=_wifi_broadcast)
 
         @app.post("/api/wifi/evil", dependencies=[Depends(require_origin)])
         async def wifi_evil() -> Any:
-            return await _attack("evil_twin", wifi_service.evil_twin)
+            return await _attack("evil_twin", wifi_service.evil_twin, after=_wifi_broadcast)
 
         @app.post("/api/wifi/pnl", dependencies=[Depends(require_origin)])
         async def wifi_pnl() -> Any:
-            return await _attack("beacon_pnl", wifi_service.beacon_pnl)
+            return await _attack("beacon_pnl", wifi_service.beacon_pnl, after=_wifi_broadcast)
 
         @app.post("/api/wifi/sniff", dependencies=[Depends(require_origin)])
         async def wifi_sniff(request: Request) -> Any:
             body = await _json(request)
             secs = int(body.get("secs", 0))
-            return await _attack("sniff", lambda: wifi_service.sniff(secs))
+            return await _attack("sniff", lambda: wifi_service.sniff(secs), after=_wifi_broadcast)
 
         @app.post("/api/wifi/stop", dependencies=[Depends(require_origin)])
         async def wifi_stop() -> dict[str, bool]:
@@ -306,6 +366,112 @@ def create_app(
             await asyncio.to_thread(wifi_service.clear_loot)
             broadcast({"type": "wifi", "loot": 0})
             return {"ok": True}
+
+    # --- Marauder: 2nd WiFi radio (recon + hold + gated attack) --------------
+    # Same safety model as the WiFi block: require_origin on every route, the
+    # ARMED gate + device lease live INSIDE MarauderService, and blocking serial
+    # I/O runs off the loop. Registered only when a MarauderService is injected.
+    if marauder_service is not None:
+
+        async def _crackable_broadcast() -> None:
+            """Push the live hashcat-ready capture count after a capture run."""
+            broadcast({"type": "wifi", "crackable": crackable_count()})
+
+        @app.post("/api/marauder/scan", dependencies=[Depends(require_origin)])
+        async def marauder_scan() -> dict[str, Any]:
+            aps = await asyncio.to_thread(marauder_service.scan)
+            return {"aps": [ap.to_dict() for ap in aps]}
+
+        @app.post("/api/marauder/select", dependencies=[Depends(require_origin)])
+        async def marauder_select(request: Request) -> dict[str, bool]:
+            body = await _json(request)
+            await asyncio.to_thread(marauder_service.select, body.get("indices", []))
+            return {"ok": True}
+
+        # Gated attacks (armed + lease, mapped refusals).
+        @app.post("/api/marauder/deauth", dependencies=[Depends(require_origin)])
+        async def marauder_deauth() -> Any:
+            return await _attack("marauder_deauth", marauder_service.deauth)
+
+        @app.post("/api/marauder/beacon", dependencies=[Depends(require_origin)])
+        async def marauder_beacon(request: Request) -> Any:
+            body = await _json(request)
+            mode = str(body.get("mode", "r"))
+            return await _attack("marauder_beacon", lambda: marauder_service.beacon(mode))
+
+        @app.post("/api/marauder/probe", dependencies=[Depends(require_origin)])
+        async def marauder_probe() -> Any:
+            return await _attack("marauder_probe", marauder_service.probe_flood)
+
+        @app.post("/api/marauder/rickroll", dependencies=[Depends(require_origin)])
+        async def marauder_rickroll() -> Any:
+            return await _attack("marauder_rickroll", marauder_service.rickroll)
+
+        @app.post("/api/marauder/evil", dependencies=[Depends(require_origin)])
+        async def marauder_evil(request: Request) -> Any:
+            body = await _json(request)
+            html = str(body.get("html", ""))
+            return await _attack("marauder_evil", lambda: marauder_service.evil_portal(html))
+
+        @app.post("/api/marauder/handshake", dependencies=[Depends(require_origin)])
+        async def marauder_handshake(request: Request) -> Any:
+            # Handshake capture TRANSMITS deauth -> armed-gated inside the service.
+            body = await _json(request)
+            channel = body.get("channel")
+            targeted = bool(body.get("targeted", False))
+            return await _attack(
+                "marauder_handshake",
+                lambda: marauder_service.capture_handshake(
+                    channel=channel, targeted=targeted
+                ),
+                after=_crackable_broadcast,
+            )
+
+        # Lease-only recon (occupies the radio, transmits nothing; runs disarmed).
+        @app.post("/api/marauder/wardrive", dependencies=[Depends(require_origin)])
+        async def marauder_wardrive() -> Any:
+            return await _attack("marauder_wardrive", marauder_service.wardrive)
+
+        @app.post("/api/marauder/monitor", dependencies=[Depends(require_origin)])
+        async def marauder_monitor() -> Any:
+            return await _attack("marauder_monitor", marauder_service.packet_monitor)
+
+        @app.post("/api/marauder/pmkid", dependencies=[Depends(require_origin)])
+        async def marauder_pmkid(request: Request) -> Any:
+            # Clientless PMKID: lease but no armed, no deauth.
+            body = await _json(request)
+            channel = body.get("channel")
+            targeted = bool(body.get("targeted", False))
+            return await _attack(
+                "marauder_pmkid",
+                lambda: marauder_service.capture_pmkid(
+                    channel=channel, targeted=targeted
+                ),
+                after=_crackable_broadcast,
+            )
+
+        @app.post("/api/marauder/stop", dependencies=[Depends(require_origin)])
+        async def marauder_stop() -> dict[str, bool]:
+            # Ungated safety release.
+            await asyncio.to_thread(marauder_service.stop)
+            broadcast({"type": "wifi", "action": "marauder_stop", "ok": True})
+            return {"ok": True}
+
+    # --- LAB: WPA crack (local compute, no TX, gated on real loot) -----------
+    # Enabled strictly on real .hc22000 loot, never on radio presence. Not armed-
+    # gated (it transmits nothing). Best-effort: if hashcat is absent it reports
+    # started=False rather than erroring, so the UI can still reflect the attempt.
+    @app.post("/api/lab/crack", dependencies=[Depends(require_origin)])
+    async def lab_crack() -> Any:
+        crackable = (
+            await asyncio.to_thread(list_crackable, Path(loot_base))
+            if loot_base is not None
+            else []
+        )
+        if not crackable:
+            return JSONResponse({"error": "no_loot"}, status_code=400)
+        started = await asyncio.to_thread(_start_hashcat, crackable)
+        return {"ok": True, "started": started}
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket) -> None:
