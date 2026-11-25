@@ -1,9 +1,9 @@
 # YEETUZ-X Hub boot splash (Plymouth "script" module).
 #
-# Pure vector/text: no binary image assets, so the theme stays tiny and renders
-# identically on any resolution the DSI panel reports. Lime (#9dff00) brand mark
-# on a near-black (#0a0e0a) field, with a blinking cursor and a scrolling dot
-# progress indicator. Boot/password messages are shown beneath the wordmark.
+# Lime (#9dff00) brand mark on a near-black (#0a0e0a) field. The NO FACE art
+# is animated from 70 pre-rendered frames (noface_00..69.png, 384x192, the same
+# frames as the desktop/flipper animation). Scrolling dots show progress and boot
+# messages sit beneath the wordmark.
 
 # --- palette (0..1 floats) ---
 bg.r = 0.039; bg.g = 0.055; bg.b = 0.039;   # #0a0e0a
@@ -17,11 +17,39 @@ Window.SetBackgroundBottomColor(bg.r, bg.g, bg.b);
 screen_width = Window.GetWidth();
 screen_height = Window.GetHeight();
 
-# --- wordmark (text image, centered) ---
+# --- NO FACE animation (384x192), centred in the upper half ---
+frame_w = 384;
+frame_h = 192;
+art.x = (screen_width - frame_w) / 2;
+art.y = (screen_height / 2) - 200;
+art.sprite = Sprite();
+art.sprite.SetX(art.x);
+art.sprite.SetY(art.y);
+art.sprite.SetZ(10);
+frame_count = 70;
+frame_div = 2;          # refresh ticks per animation frame
+
+fun frame_name(i) {
+    if (i < 10)
+        return "noface_0" + i + ".png";
+    return "noface_" + i + ".png";
+}
+
+# Preload every frame once at boot so the refresh loop only swaps sprites.
+frames = [];
+f = 0;
+while (f < frame_count) {
+    frames[f] = Image(frame_name(f));
+    f++;
+}
+art.sprite.SetImage(frames[0]);
+
+
+# --- wordmark (text image, centred under the art) ---
 wordmark.image = Image.Text("YEETUZ-X", lime.r, lime.g, lime.b, 1, "Sans Bold 42");
 wordmark.sprite = Sprite(wordmark.image);
 wordmark.x = (screen_width - wordmark.image.GetWidth()) / 2;
-wordmark.y = (screen_height / 2) - wordmark.image.GetHeight();
+wordmark.y = art.y + frame_h + 20;
 wordmark.sprite.SetX(wordmark.x);
 wordmark.sprite.SetY(wordmark.y);
 wordmark.sprite.SetZ(10);
@@ -40,6 +68,8 @@ progress = 0;
 
 fun refresh_callback() {
     progress++;
+    frame = Math.Int(progress / frame_div) % frame_count;
+    art.sprite.SetImage(frames[frame]);
     active = Math.Int(progress / 6) % dot_count;
     i = 0;
     while (i < dot_count) {

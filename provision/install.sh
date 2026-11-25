@@ -224,5 +224,21 @@ else
     log "to auto-start the panel unattended, re-run: sudo YEETUZX_AUTOLOGIN=1 ./provision/install.sh"
 fi
 
+# --- 8. LightDM greeter background (NO FACE art) -----------------------------
+# Only when the GTK greeter is installed; the drop-in changes the background
+# image and nothing else, so an image without the greeter is harmlessly ignored.
+LOGIN_BG_SRC="${SCRIPT_DIR}/lightdm/noface-login.jpg"
+LOGIN_BG_DST="/usr/share/backgrounds/yeetuz-x/noface-login.jpg"
+GREETER_DROPIN_SRC="${SCRIPT_DIR}/lightdm/90-yeetuz-x.conf"
+GREETER_DROPIN_DST="/etc/lightdm/lightdm-gtk-greeter.conf.d/90-yeetuz-x.conf"
+if [ -f "${LOGIN_BG_SRC}" ] && { [ -d /etc/lightdm ] || command -v lightdm-gtk-greeter >/dev/null 2>&1; }; then
+    log "installing NO FACE login background"
+    mkdir -p "$(dirname "${LOGIN_BG_DST}")" "$(dirname "${GREETER_DROPIN_DST}")"
+    install -m 0644 "${LOGIN_BG_SRC}" "${LOGIN_BG_DST}"
+    install -m 0644 "${GREETER_DROPIN_SRC}" "${GREETER_DROPIN_DST}"
+else
+    warn "LightDM greeter not found — login background skipped"
+fi
+
 log "done. Reboot the Pi to boot into the YEETUZ-X Hub kiosk."
 log "verify against the checklist in ${REPO_DIR}/README.md"
