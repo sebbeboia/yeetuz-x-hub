@@ -76,6 +76,10 @@ CLIENT_QUEUE_MAXSIZE = 256
 # the static files are mounted only when the directory exists.
 DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
+# Plan 4a: the baked ORBITAL // RECON globe (orbital/index.html, git-ignored,
+# generated on the dev host and copied to the Pi). Mounted only when present.
+DEFAULT_ORBITAL_DIR = Path(__file__).resolve().parent.parent / "orbital"
+
 # Loopback origins the GUI is served from. Configurable via create_app.
 DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:8080", "http://localhost:8080")
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
@@ -162,6 +166,7 @@ def create_app(
     *,
     tick_interval: float = DEFAULT_TICK_INTERVAL,
     frontend_dir: Path | str = DEFAULT_FRONTEND_DIR,
+    orbital_dir: Path | str = DEFAULT_ORBITAL_DIR,
     allowed_origins: Iterable[str] = DEFAULT_ALLOWED_ORIGINS,
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_HOSTS,
     wifi_service=None,
@@ -507,6 +512,14 @@ def create_app(
 
     # Mount the SPA last so the explicit /api and /ws routes win; mount only if
     # the directory exists (PF-2) so a missing frontend/ cannot hard-fail boot.
+    orbital_path = Path(orbital_dir)
+    if orbital_path.is_dir():
+        app.mount(
+            "/orbital",
+            StaticFiles(directory=str(orbital_path), html=True),
+            name="orbital",
+        )
+
     frontend_path = Path(frontend_dir)
     if frontend_path.is_dir():
         app.mount(

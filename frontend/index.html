@@ -67,6 +67,10 @@
           <span class="rail__status" aria-hidden="true"></span>
           <span class="icon">&#9638;</span>LAB
         </button>
+        <button class="rail__item" type="button" data-category="globe" aria-selected="false">
+          <span class="rail__status" aria-hidden="true"></span>
+          <span class="icon">&#9689;</span>GLOBE
+        </button>
       </nav>
 
       <!-- Center: live monitor + passive-scan summary -->
@@ -117,6 +121,16 @@
         </div>
         <div class="aside__body" id="aside-body"></div>
       </aside>
+    </div>
+
+    <!-- Plan 4a: ORBITAL // RECON globe, full-screen over the dashboard. The
+         iframe src is set on open so the page only loads when asked for. -->
+    <div id="globe-overlay" class="globe" role="dialog" aria-modal="true" aria-hidden="true" hidden>
+      <div class="globe__bar">
+        <span class="globe__title">ORBITAL // RECON</span>
+        <button class="globe__close" id="globe-close" type="button" aria-label="Close globe">&#10005;</button>
+      </div>
+      <iframe id="globe-frame" class="globe__frame" title="ORBITAL // RECON globe" src="about:blank"></iframe>
     </div>
 
     <script src="app.js"></script>

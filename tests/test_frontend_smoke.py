@@ -25,8 +25,8 @@ from backend.models import DeviceKind, MonitorEvent, PowerStatus
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
-# The six approved layout-B category rail items (verbatim labels).
-RAIL_ITEMS = ("WiFi", "Sub-GHz", "NFC/RFID", "HW", "Nett", "LAB")
+# The six approved layout-B category rail items plus GLOBE (Plan 4a).
+RAIL_ITEMS = ("WiFi", "Sub-GHz", "NFC/RFID", "HW", "Nett", "LAB", "GLOBE")
 
 
 class _FakeMonitor:
@@ -75,12 +75,20 @@ def test_index_references_theme_and_app():
     assert "app.js" in html
 
 
-def test_index_has_six_rail_items():
+def test_index_has_seven_rail_items():
     html = _index_html()
-    # Exactly six rail items (count the class, not fragile substrings).
-    assert html.count('class="rail__item"') == 6
+    # Exactly seven rail items (six layout-B + GLOBE) (count the class, not fragile substrings).
+    assert html.count('class="rail__item"') == 7
     for label in RAIL_ITEMS:
         assert label in html, f"missing category rail item: {label}"
+
+
+def test_globe_overlay_is_wired():
+    html = _index_html()
+    assert 'data-category="globe"' in html
+    assert 'id="globe-overlay"' in html
+    assert 'id="globe-frame"' in html
+    assert 'id="globe-close"' in html
 
 
 def test_index_has_live_and_passive_containers():
@@ -92,7 +100,7 @@ def test_index_has_live_and_passive_containers():
 def test_rail_items_carry_device_status_dots():
     # FIX 3: every rail tile has a status indicator the device reducer drives.
     html = _index_html()
-    assert html.count('class="rail__status"') == 6
+    assert html.count('class="rail__status"') == 7
 
 
 def test_app_js_renders_device_state():

@@ -8,3 +8,4 @@ loot/*
 
 # SDD worktrees (git-ignored scratch)
 .worktrees/
+orbital/

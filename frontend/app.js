@@ -1154,16 +1154,42 @@ function tickClock() {
   el.textContent = p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
 }
 
+// Plan 4a: the GLOBE tile opens the baked orbital-recon page full-screen. The
+// iframe src is set only on open (and cleared on close) so it loads on demand.
+function openGlobe() {
+  var ov = $("globe-overlay");
+  var fr = $("globe-frame");
+  if (!ov || !fr) return;
+  if (fr.getAttribute("src") === "about:blank") fr.setAttribute("src", "/orbital/");
+  ov.hidden = false;
+  ov.setAttribute("aria-hidden", "false");
+  var close = $("globe-close");
+  if (close) close.focus();
+}
+
+function closeGlobe() {
+  var ov = $("globe-overlay");
+  var fr = $("globe-frame");
+  if (!ov) return;
+  ov.hidden = true;
+  ov.setAttribute("aria-hidden", "true");
+  if (fr) fr.setAttribute("src", "about:blank");
+}
+
 function initDashboard() {
-  // Rail taps open drill-downs.
+  // Rail taps open drill-downs; the GLOBE tile opens the globe overlay.
   var items = document.querySelectorAll(".rail__item");
   for (var i = 0; i < items.length; i++) {
     items[i].addEventListener("click", function () {
-      openDrilldown(this.getAttribute("data-category"));
+      var cat = this.getAttribute("data-category");
+      if (cat === "globe") openGlobe();
+      else openDrilldown(cat);
     });
   }
   var close = $("drill-close");
   if (close) close.addEventListener("click", closeDrilldown);
+  var gclose = $("globe-close");
+  if (gclose) gclose.addEventListener("click", closeGlobe);
 
   var arm = $("arm-toggle");
   if (arm) arm.addEventListener("click", toggleArmed);
