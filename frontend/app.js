@@ -57,6 +57,9 @@ function applyEvent(state, event) {
         armed: typeof event.armed === "boolean" ? event.armed : state.armed,
         devices: event.devices || state.devices,
       });
+    case "summary":
+      // Per-tick counters (APs / clients / RF in the last 60 s).
+      return event.summary ? Object.assign({}, state, { summary: event.summary }) : state;
     case "wifi":
       // Live WiFi/Marauder side-channel frames. Only the crackable count feeds
       // state (loot/action frames are advisory and handled by the fetch layer).
@@ -363,12 +366,94 @@ function renderDevices(devices) {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Live monitor: event filters, RF sparkline                                  */
+/* -------------------------------------------------------------------------- */
+
+var FILTERS = [
+  { key: "all", label: "ALL", match: function () { return true; } },
+  { key: "ap", label: "AP", match: function (e) { return e.kind === "ap"; } },
+  { key: "link", label: "LINK", match: function (e) { return e.kind === "link"; } },
+  { key: "paused", label: "PAUSE", match: function (e) { return e.kind === "paused"; } },
+  { key: "error", label: "ERR", match: function (e) { return e.kind === "error"; } },
+];
+
+function filterDef(key) {
+  for (var i = 0; i < FILTERS.length; i++) {
+    if (FILTERS[i].key === key) return FILTERS[i];
+  }
+  return FILTERS[0];
+}
+
+var activeFilter = filterDef(storeGet("yx.filter")).key;
+
+function renderChips(events) {
+  var box = $("filter-chips");
+  if (!box) return;
+  box.textContent = "";
+  for (var i = 0; i < FILTERS.length; i++) {
+    (function (f) {
+      var n = 0;
+      for (var k = 0; k < events.length; k++) {
+        if (f.match(events[k])) n++;
+      }
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip" + (activeFilter === f.key ? " chip--on" : "");
+      b.setAttribute("aria-pressed", activeFilter === f.key ? "true" : "false");
+      b.appendChild(document.createTextNode(f.label));
+      var count = document.createElement("span");
+      count.className = "chip__n";
+      count.textContent = String(n);
+      b.appendChild(count);
+      b.addEventListener("click", function () {
+        activeFilter = f.key;
+        storeSet("yx.filter", f.key);
+        renderChips(STATE.events);
+        renderEvents(STATE.events);
+      });
+      box.appendChild(b);
+    })(FILTERS[i]);
+  }
+}
+
+// Rolling RF history (one sample per monitor tick, newest last). Only the
+// last RF_SAMPLES are kept; the sparkline pads the left with empty bars.
+var RF_SAMPLES = 60;
+var RF_HISTORY = [];
+
+function pushRf(value) {
+  RF_HISTORY.push(Number(value) || 0);
+  if (RF_HISTORY.length > RF_SAMPLES) {
+    RF_HISTORY.splice(0, RF_HISTORY.length - RF_SAMPLES);
+  }
+}
+
+function renderSpark() {
+  var box = $("spark");
+  if (!box) return;
+  var max = 1;
+  for (var i = 0; i < RF_HISTORY.length; i++) {
+    if (RF_HISTORY[i] > max) max = RF_HISTORY[i];
+  }
+  var pad = RF_SAMPLES - RF_HISTORY.length;
+  box.textContent = "";
+  for (var s = 0; s < RF_SAMPLES; s++) {
+    var v = s < pad ? 0 : RF_HISTORY[s - pad];
+    var bar = document.createElement("div");
+    bar.className = "spark__bar";
+    bar.style.height = Math.max(v > 0 ? 8 : 2, Math.round((v / max) * 100)) + "%";
+    box.appendChild(bar);
+  }
+}
+
 function renderEvents(events) {
   var box = $("live-monitor");
   if (!box) return;
   var frag = document.createDocumentFragment();
+  var keep = filterDef(activeFilter).match;
   for (var i = 0; i < events.length; i++) {
-    frag.appendChild(eventRow(events[i]));
+    if (keep(events[i])) frag.appendChild(eventRow(events[i]));
   }
   box.textContent = "";
   box.appendChild(frag);
@@ -418,6 +503,8 @@ function render(state) {
   renderPower(state.power);
   renderSummary(state.summary);
   renderEvents(state.events);
+  renderChips(state.events);
+  renderSpark();
   renderLink(state.connected);
   renderDevices(state.devices);
   renderCrack();
@@ -1117,6 +1204,9 @@ function connect() {
     } catch (e) {
       return;
     }
+    if (msg && msg.type === "summary" && msg.summary) {
+      pushRf(msg.summary.rf_hits_60s);
+    }
     STATE = applyEvent(STATE, msg);
     render(STATE);
   };
@@ -1143,6 +1233,294 @@ function connect() {
 /* -------------------------------------------------------------------------- */
 /* Clock + wiring                                                             */
 /* -------------------------------------------------------------------------- */
+
+/* -------------------------------------------------------------------------- */
+/* CFG: display and behaviour choices (saved per device)                      */
+/* -------------------------------------------------------------------------- */
+
+var PREF_DEFS = {
+  theme: {
+    key: "yx.theme",
+    def: "phosphor",
+    title: "Colour theme",
+    hint: "Applies to the whole console",
+    options: [
+      ["phosphor", "PHOSPHOR"],
+      ["amber", "AMBER"],
+      ["red", "NIGHT RED"],
+    ],
+  },
+  scan: {
+    key: "yx.scan",
+    def: "on",
+    title: "Scanlines",
+    hint: "CRT overlay. Off reads better in bright light",
+    options: [
+      ["on", "ON"],
+      ["off", "OFF"],
+    ],
+  },
+  motion: {
+    key: "yx.motion",
+    def: "on",
+    title: "Motion",
+    hint: "Ticker, boot flicker and animations",
+    options: [
+      ["on", "ON"],
+      ["off", "OFF"],
+    ],
+  },
+  termFont: {
+    key: "yx.termFont",
+    def: "15",
+    title: "Terminal text size",
+    hint: "Applies the next time a terminal is opened",
+    options: [
+      ["13", "S"],
+      ["15", "M"],
+      ["18", "L"],
+    ],
+  },
+};
+
+var PREFS = {};
+
+function loadPrefs() {
+  var names = Object.keys(PREF_DEFS);
+  for (var i = 0; i < names.length; i++) {
+    var def = PREF_DEFS[names[i]];
+    var saved = storeGet(def.key);
+    var valid = false;
+    for (var j = 0; j < def.options.length; j++) {
+      if (def.options[j][0] === saved) valid = true;
+    }
+    PREFS[names[i]] = valid ? saved : def.def;
+  }
+}
+
+function applyPrefs() {
+  var root = document.documentElement;
+  if (PREFS.theme === "phosphor") root.removeAttribute("data-theme");
+  else root.setAttribute("data-theme", PREFS.theme);
+  if (PREFS.scan === "off") root.setAttribute("data-scan", "off");
+  else root.removeAttribute("data-scan");
+  if (PREFS.motion === "off") root.setAttribute("data-motion", "off");
+  else root.removeAttribute("data-motion");
+}
+
+function setPref(name, value) {
+  PREFS[name] = value;
+  storeSet(PREF_DEFS[name].key, value);
+  applyPrefs();
+  buildCfg();
+}
+
+function buildCfg() {
+  var body = $("cfg-body");
+  if (!body) return;
+  body.textContent = "";
+  var names = Object.keys(PREF_DEFS);
+  for (var i = 0; i < names.length; i++) {
+    (function (name) {
+      var def = PREF_DEFS[name];
+      var group = document.createElement("div");
+      group.className = "opt-group";
+
+      var title = document.createElement("div");
+      title.className = "opt-group__title";
+      title.textContent = def.title;
+      group.appendChild(title);
+
+      var row = document.createElement("div");
+      row.className = "opt-row";
+      for (var j = 0; j < def.options.length; j++) {
+        (function (opt) {
+          var b = document.createElement("button");
+          b.type = "button";
+          var on = PREFS[name] === opt[0];
+          b.className = "opt" + (on ? " opt--on" : "");
+          b.setAttribute("aria-pressed", on ? "true" : "false");
+          b.textContent = opt[1];
+          b.addEventListener("click", function () {
+            setPref(name, opt[0]);
+          });
+          row.appendChild(b);
+        })(def.options[j]);
+      }
+      group.appendChild(row);
+
+      var hint = document.createElement("div");
+      hint.className = "opt-group__hint";
+      hint.textContent = def.hint;
+      group.appendChild(hint);
+      body.appendChild(group);
+    })(names[i]);
+  }
+}
+
+function openCfg() {
+  buildCfg();
+  var ov = $("cfg-overlay");
+  if (!ov) return;
+  ov.hidden = false;
+  ov.setAttribute("aria-hidden", "false");
+  var close = $("cfg-close");
+  if (close) close.focus();
+}
+
+function closeCfg() {
+  var ov = $("cfg-overlay");
+  if (!ov) return;
+  ov.hidden = true;
+  ov.setAttribute("aria-hidden", "true");
+}
+
+/* -------------------------------------------------------------------------- */
+/* TERM: interactive shell (xterm.js over WS /ws/term)                        */
+/* -------------------------------------------------------------------------- */
+
+// The overlay hides without ending the shell: reopening TERM returns to the
+// same session. NEW SHELL starts a fresh one. The server ends the shell when
+// its socket closes.
+var termInst = null;
+var termFit = null;
+var termWs = null;
+
+function termTheme() {
+  var css = window.getComputedStyle(document.documentElement);
+  function v(name, fallback) {
+    return (css.getPropertyValue(name) || "").trim() || fallback;
+  }
+  return {
+    background: "#000000",
+    foreground: v("--text", "#c8ffb0"),
+    cursor: v("--lime", "#b6ff3c"),
+    selectionBackground: v("--border-hot", "#2f5a33"),
+  };
+}
+
+function termFontSize() {
+  return parseInt(PREFS.termFont, 10) || 15;
+}
+
+function ensureTerm() {
+  if (termInst) return true;
+  var mount = $("term-mount");
+  if (!mount || typeof window.Terminal !== "function" || !window.FitAddon) {
+    return false; // vendored xterm missing: fail closed, show nothing
+  }
+  termInst = new window.Terminal({
+    cursorBlink: true,
+    scrollback: 2000,
+    fontFamily: "ui-monospace, 'DejaVu Sans Mono', monospace",
+    fontSize: termFontSize(),
+    theme: termTheme(),
+  });
+  termFit = new window.FitAddon.FitAddon();
+  termInst.loadAddon(termFit);
+  termInst.open(mount);
+  termInst.onData(function (d) {
+    termSend({ t: "in", d: d });
+  });
+  termInst.onResize(function (size) {
+    termSend({ t: "resize", cols: size.cols, rows: size.rows });
+  });
+  return true;
+}
+
+function termSend(obj) {
+  if (termWs && termWs.readyState === 1) {
+    termWs.send(JSON.stringify(obj));
+  }
+}
+
+function fitTerm() {
+  var ov = $("term-overlay");
+  if (!termFit || !ov || ov.hidden) return;
+  try {
+    termFit.fit();
+  } catch (e) {
+    /* not laid out yet */
+  }
+}
+
+function connectTerm() {
+  if (termWs && (termWs.readyState === 0 || termWs.readyState === 1)) return;
+  var proto = window.location.protocol === "https:" ? "wss" : "ws";
+  var ws;
+  try {
+    ws = new WebSocket(proto + "://" + window.location.host + "/ws/term");
+  } catch (e) {
+    return;
+  }
+  termWs = ws;
+  ws.onopen = function () {
+    fitTerm();
+    termSend({ t: "resize", cols: termInst.cols, rows: termInst.rows });
+  };
+  ws.onmessage = function (ev) {
+    if (termInst && typeof ev.data === "string") termInst.write(ev.data);
+  };
+  ws.onclose = function () {
+    if (termWs === ws) termWs = null;
+    if (termInst) {
+      termInst.write("\r\n\x1b[33m[session closed - press NEW SHELL]\x1b[0m\r\n");
+    }
+  };
+}
+
+function openTerminal() {
+  var ov = $("term-overlay");
+  if (!ov) return;
+  if (!ensureTerm()) return;
+  ov.hidden = false;
+  ov.setAttribute("aria-hidden", "false");
+  termInst.options.fontSize = termFontSize();
+  termInst.options.theme = termTheme();
+  connectTerm();
+  setTimeout(function () {
+    fitTerm();
+    termInst.focus();
+  }, 0);
+}
+
+function closeTerminal() {
+  var ov = $("term-overlay");
+  if (!ov) return;
+  ov.hidden = true;
+  ov.setAttribute("aria-hidden", "true");
+}
+
+function newShell() {
+  if (!ensureTerm()) return;
+  if (termWs) {
+    var old = termWs;
+    termWs = null;
+    try {
+      old.close();
+    } catch (e) {
+      /* already closing */
+    }
+  }
+  termInst.clear();
+  connectTerm();
+  termInst.focus();
+}
+
+function runClaude() {
+  if (!ensureTerm()) return;
+  connectTerm();
+  // Send once the socket is open; a short retry covers the handshake.
+  var tries = 0;
+  (function go() {
+    if (termWs && termWs.readyState === 1) {
+      termSend({ t: "in", d: "claude\r" });
+      termInst.focus();
+    } else if (tries++ < 40) {
+      setTimeout(go, 50);
+    }
+  })();
+}
 
 function tickClock() {
   var el = $("clock");
@@ -1177,12 +1555,16 @@ function closeGlobe() {
 }
 
 function initDashboard() {
-  // Rail taps open drill-downs; the GLOBE tile opens the globe overlay.
+  loadPrefs();
+  applyPrefs();
+
+  // Rail taps open drill-downs; GLOBE and TERM open their full-screen overlays.
   var items = document.querySelectorAll(".rail__item");
   for (var i = 0; i < items.length; i++) {
     items[i].addEventListener("click", function () {
       var cat = this.getAttribute("data-category");
       if (cat === "globe") openGlobe();
+      else if (cat === "term") openTerminal();
       else openDrilldown(cat);
     });
   }
@@ -1190,6 +1572,18 @@ function initDashboard() {
   if (close) close.addEventListener("click", closeDrilldown);
   var gclose = $("globe-close");
   if (gclose) gclose.addEventListener("click", closeGlobe);
+
+  var cfgOpenBtn = $("cfg-open");
+  if (cfgOpenBtn) cfgOpenBtn.addEventListener("click", openCfg);
+  var cfgCloseBtn = $("cfg-close");
+  if (cfgCloseBtn) cfgCloseBtn.addEventListener("click", closeCfg);
+  var termClose = $("term-close");
+  if (termClose) termClose.addEventListener("click", closeTerminal);
+  var termReset = $("term-reset");
+  if (termReset) termReset.addEventListener("click", newShell);
+  var termClaude = $("term-claude");
+  if (termClaude) termClaude.addEventListener("click", runClaude);
+  window.addEventListener("resize", fitTerm);
 
   var arm = $("arm-toggle");
   if (arm) arm.addEventListener("click", toggleArmed);

@@ -31,6 +31,7 @@ from backend.marauder import MarauderService
 from backend.models import DeviceKind
 from backend.monitor import LiveMonitor
 from backend.status import read_power
+from backend.terminal import PtyTerminal
 from backend.wifi import WifiService
 
 logger = logging.getLogger(__name__)
@@ -151,6 +152,7 @@ def build_app():
         wifi_service=wifi_service,
         marauder_service=marauder_service,
         loot_base=LOOT_BASE,
+        terminal_factory=PtyTerminal,
     )
 
 

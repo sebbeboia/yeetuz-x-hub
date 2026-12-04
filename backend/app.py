@@ -31,6 +31,7 @@ Local-only hardening (the hub binds loopback and has no auth of its own):
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import logging
 import shutil
@@ -71,6 +72,9 @@ DEFAULT_TICK_INTERVAL = 2.0
 # Per-client send buffer cap. Beyond this a slow/dead client drops its OLDEST
 # queued message rather than letting its queue grow without bound.
 CLIENT_QUEUE_MAXSIZE = 256
+
+# Concurrent interactive shells the TERM tile may hold open at once.
+MAX_TERMINALS = 2
 
 # Task 9 creates frontend/. Per Ruling PF-2 the app must tolerate its absence:
 # the static files are mounted only when the directory exists.
@@ -172,6 +176,7 @@ def create_app(
     wifi_service=None,
     marauder_service=None,
     loot_base: Path | str | None = None,
+    terminal_factory: Callable[[], Any] | None = None,
 ) -> FastAPI:
     """Build the hub's FastAPI app around injected collaborators.
 
@@ -184,6 +189,7 @@ def create_app(
     origins = set(allowed_origins)
     hosts = list(allowed_hosts)
     clients: set[asyncio.Queue[dict[str, Any]]] = set()
+    term_sessions = {"count": 0}  # live /ws/term shells (capped at MAX_TERMINALS)
 
     def origin_allowed(origin: str | None) -> bool:
         # Absent Origin (non-browser clients, the test client) is allowed;
@@ -246,6 +252,9 @@ def create_app(
                 broadcast(
                     {"type": "events", "events": [event.to_dict() for event in events]}
                 )
+                # Summary every tick so the APs/clients/RF counters and the RF
+                # sparkline are live, not just the snapshot taken on connect.
+                broadcast({"type": "summary", "summary": monitor.summary()})
                 devices = [d.to_dict() for d in manager.all_status()]
                 if devices != last_devices:
                     last_devices = devices
@@ -509,6 +518,85 @@ def create_app(
             clients.discard(queue)
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await pump_task
+
+    # --- TERM: interactive shell over a WebSocket (see backend/terminal.py) ----
+    # Registered only when a terminal_factory is injected (serve.py wires the
+    # real PtyTerminal). Same Origin defence as /ws. Each socket owns exactly
+    # one shell; the shell dies with its socket.
+    if terminal_factory is not None:
+
+        @app.websocket("/ws/term")
+        async def ws_term(websocket: WebSocket) -> None:
+            if not origin_allowed(websocket.headers.get("origin")):
+                await websocket.close(code=1008)
+                return
+            if term_sessions["count"] >= MAX_TERMINALS:
+                await websocket.close(code=1013)  # try again later
+                return
+            await websocket.accept()
+            term_sessions["count"] += 1
+            term = None
+            try:
+                term = terminal_factory()  # forks a pty; cheap, keep off worker threads
+                loop = asyncio.get_running_loop()
+                out: asyncio.Queue[bytes | None] = asyncio.Queue()
+                decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+                def on_readable() -> None:
+                    data = term.read()
+                    if data:
+                        out.put_nowait(data)
+                    else:  # shell exited or fd closed
+                        loop.remove_reader(term.fd)
+                        out.put_nowait(None)
+
+                loop.add_reader(term.fd, on_readable)
+
+                async def pump() -> None:
+                    # Output is plain text frames. A shell exit ends the pump,
+                    # which closes the socket with code 1000 (no JSON in-band).
+                    while True:
+                        chunk = await out.get()
+                        if chunk is None:
+                            return
+                        await websocket.send_text(decoder.decode(chunk))
+
+                async def receive() -> None:
+                    while True:
+                        frame = await websocket.receive_json()
+                        if not isinstance(frame, dict):
+                            continue
+                        if frame.get("t") == "in" and isinstance(frame.get("d"), str):
+                            term.write(frame["d"].encode("utf-8", "replace"))
+                        elif frame.get("t") == "resize":
+                            term.resize(frame.get("cols", 80), frame.get("rows", 24))
+
+                pump_task = asyncio.create_task(pump())
+                recv_task = asyncio.create_task(receive())
+                try:
+                    # Whichever ends first (shell exited, or client went away)
+                    # ends the session; the other side is cancelled below.
+                    await asyncio.wait(
+                        {pump_task, recv_task}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                finally:
+                    for task in (pump_task, recv_task):
+                        task.cancel()
+                    for task in (pump_task, recv_task):
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await task
+                    with contextlib.suppress(Exception):
+                        loop.remove_reader(term.fd)
+                    with contextlib.suppress(Exception):
+                        await websocket.close(code=1000)
+            except WebSocketDisconnect:
+                pass
+            except Exception:  # noqa: BLE001 - a broken shell must not crash the app
+                logger.exception("terminal session failed")
+            finally:
+                if term is not None:
+                    await asyncio.to_thread(term.close)
+                term_sessions["count"] -= 1
 
     # Mount the SPA last so the explicit /api and /ws routes win; mount only if
     # the directory exists (PF-2) so a missing frontend/ cannot hard-fail boot.
