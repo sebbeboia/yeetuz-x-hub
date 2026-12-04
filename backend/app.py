@@ -283,6 +283,16 @@ def create_app(
     # DNS-rebinding defence: refuse Host headers outside the loopback allowlist.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
+    # The dashboard files must revalidate on every load, so a redeployed
+    # app.js / theme.css is never shadowed by a stale browser cache (the kiosk
+    # browser keeps its cache across reboots and updates).
+    @app.middleware("http")
+    async def revalidate_frontend(request: Request, call_next):
+        response = await call_next(request)
+        if not request.url.path.startswith("/api"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     @app.get("/api/status")
     async def get_status() -> dict[str, Any]:
         return status_payload()

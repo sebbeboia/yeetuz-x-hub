@@ -1461,10 +1461,18 @@ function connectTerm() {
   ws.onmessage = function (ev) {
     if (termInst && typeof ev.data === "string") termInst.write(ev.data);
   };
-  ws.onclose = function () {
-    if (termWs === ws) termWs = null;
+  ws.onclose = function (ev) {
+    // A socket replaced by NEW SHELL closes silently; only the current one
+    // reports. 1006 = never connected (hub refused it or is not running TERM).
+    if (termWs !== ws) return;
+    termWs = null;
     if (termInst) {
-      termInst.write("\r\n\x1b[33m[session closed - press NEW SHELL]\x1b[0m\r\n");
+      var why = ev.code === 1006
+        ? "hub refused the shell or TERM is not running"
+        : "press NEW SHELL";
+      termInst.write(
+        "\r\n\x1b[33m[session closed - code " + ev.code + ": " + why + "]\x1b[0m\r\n"
+      );
     }
   };
 }
@@ -1534,15 +1542,37 @@ function tickClock() {
 
 // Plan 4a: the GLOBE tile opens the baked orbital-recon page full-screen. The
 // iframe src is set only on open (and cleared on close) so it loads on demand.
+function globeMessage(text) {
+  var msg = $("globe-msg");
+  if (!msg) return;
+  msg.textContent = text || "";
+  msg.hidden = !text;
+}
+
 function openGlobe() {
   var ov = $("globe-overlay");
   var fr = $("globe-frame");
   if (!ov || !fr) return;
-  if (fr.getAttribute("src") === "about:blank") fr.setAttribute("src", "/orbital/");
   ov.hidden = false;
   ov.setAttribute("aria-hidden", "false");
   var close = $("globe-close");
   if (close) close.focus();
+  if (fr.getAttribute("src") !== "about:blank") return;
+  // Check the baked page exists before loading it: a missing orbital/ folder
+  // (never baked or not deployed) otherwise shows a blank 404 frame.
+  globeMessage("loading ORBITAL...");
+  fetch("/orbital/", { method: "HEAD", cache: "no-store" })
+    .then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      globeMessage("");
+      fr.setAttribute("src", "/orbital/");
+    })
+    .catch(function () {
+      globeMessage(
+        "ORBITAL is not on this hub. Bake it on the dev host with " +
+          "provision/bake-orbital.sh, then redeploy the hub."
+      );
+    });
 }
 
 function closeGlobe() {
@@ -1551,6 +1581,7 @@ function closeGlobe() {
   if (!ov) return;
   ov.hidden = true;
   ov.setAttribute("aria-hidden", "true");
+  globeMessage("");
   if (fr) fr.setAttribute("src", "about:blank");
 }
 

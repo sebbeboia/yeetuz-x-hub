@@ -780,6 +780,16 @@ body {
   font: inherit;
   cursor: pointer;
 }
+.globe__msg {
+  padding: 24px 16px;
+  color: var(--amber);
+  font-size: 14px;
+  letter-spacing: 1px;
+  line-height: 1.5;
+}
+.globe__msg[hidden] {
+  display: none;
+}
 .globe__frame {
   flex: 1;
   width: 100%;

@@ -151,3 +151,21 @@ def test_term_session_cap_refuses_extra_shells(monkeypatch):
         with pytest.raises(REFUSED):
             with client.websocket_connect("/ws/term", headers=WS):
                 pass
+
+
+def test_pty_terminal_failed_exec_reports_and_exits_without_forking_server():
+    # A missing shell must end the child with a message, not let the forked
+    # child run on as a copy of the hub. Reaching the assertions proves the
+    # child exited (os._exit), since the test process would otherwise fork.
+    term = PtyTerminal(["/nonexistent/yeetuz-no-such-shell"], cwd="/tmp")
+    try:
+        buf = b""
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            chunk = term.read()
+            if not chunk:
+                break
+            buf += chunk
+        assert b"could not start" in buf
+    finally:
+        term.close()

@@ -57,11 +57,17 @@ class PtyTerminal:
 
         pid, fd = pty.fork()
         if pid == 0:  # child: becomes session leader with the pty as controlling tty
+            # Never let an exception escape here: after a failed exec the child
+            # would otherwise keep running a copy of the hub server.
             try:
                 os.chdir(workdir)
             except OSError:
                 pass
-            os.execvpe(argv[0], argv, env)  # never returns
+            try:
+                os.execvpe(argv[0], argv, env)  # never returns on success
+            except OSError as exc:
+                os.write(2, f"[hub] could not start {argv[0]}: {exc}\r\n".encode())
+                os._exit(127)
         self.pid = pid
         self.fd = fd
         self._closed = False
