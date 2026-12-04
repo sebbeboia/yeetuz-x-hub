@@ -13,14 +13,21 @@ is skipped by the monitor; the hub still boots.
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 from pathlib import Path
 
-import uvicorn
+# Make `python backend/serve.py` work too (the systemd unit and the README use
+# that form). Running a script puts backend/ on sys.path, not the repo root, so
+# `import backend.*` would otherwise fail and the hub would never start.
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-import logging
+import uvicorn  # noqa: E402
 
-from backend.app import create_app
+from backend.app import create_app  # noqa: E402
 from backend.devices.esp import EspAdapter
 from backend.devices.flipper import FlipperAdapter
 from backend.devices.manager import DeviceManager
