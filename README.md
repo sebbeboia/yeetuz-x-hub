@@ -161,6 +161,16 @@ rebuild an existing venv.
       `.hc22000` (via `hcxpcapngtool`, or copied in over the SD reader), the LAB
       **Crack WPA (hashcat)** button enables. It must stay **disabled** when no
       `.hc22000` exists — connection alone never enables it.
+- [ ] **Flipper console:** with the Flipper READY, the **FLIPPER** rail tile opens
+      the console. **INFO** prints device info; **BROWSE SD** lists `/ext`, and
+      **PULL** on a text file (`.txt .log .csv .json .md .nfc .sub .ibtn .rfid .ir`)
+      writes it to `loot/flipper/`. A binary file (`.fap`, `.bm`) is refused. Send
+      `power info` from the CLI line; send `storage remove /ext/x` and confirm it
+      is refused (400, not_allowed). **LAUNCH** with an installed app name (e.g.
+      `Snake Game`) opens it on the device. Launch is **ARMED-gated** (409 while
+      DISARMED, on both LAUNCH and `loader open` via CLI), since an app can transmit. Unverified until run on hardware:
+      the exact `storage read` header format and whether `loader open` takes
+      app names with spaces.
 - [ ] **Pico:** _not wired in this plan._ `serve.py` registers Flipper, ESP, and
       Marauder; the HW tile stays dimmed/DISCONNECTED until Pico wiring arrives
       in a later plan — do not expect it to flip to READY yet.

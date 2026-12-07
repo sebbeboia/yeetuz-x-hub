@@ -158,6 +158,7 @@ def build_app():
         read_power,
         wifi_service=wifi_service,
         marauder_service=marauder_service,
+        flipper=flipper,
         loot_base=LOOT_BASE,
         terminal_factory=PtyTerminal,
     )

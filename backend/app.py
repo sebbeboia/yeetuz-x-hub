@@ -44,9 +44,12 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from backend.loot import list_crackable, save_wifi_loot
+from backend.devices.flipper import CommandNotAllowed, FlipperAdapter, TruncatedResponse
+from backend.devices.manager import DeviceBusy, NotArmed
+from backend.devices.transport import TransportGone
+from backend.loot import list_crackable, save_flipper_pull, save_wifi_loot
 from backend.marauder import MarauderRefused
-from backend.models import PowerStatus
+from backend.models import DeviceKind, PowerStatus
 from backend.wifi import WifiRefused
 
 # Both radios refuse through a reason-carrying exception; _attack maps either.
@@ -175,6 +178,7 @@ def create_app(
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_HOSTS,
     wifi_service=None,
     marauder_service=None,
+    flipper: FlipperAdapter | None = None,
     loot_base: Path | str | None = None,
     terminal_factory: Callable[[], Any] | None = None,
 ) -> FastAPI:
@@ -480,6 +484,88 @@ def create_app(
             await asyncio.to_thread(marauder_service.stop)
             broadcast({"type": "wifi", "action": "marauder_stop", "ok": True})
             return {"ok": True}
+
+    # --- FLIPPER: operator control over the USB-serial CLI -------------------
+    # Each op takes the FLIPPER lease (busy → 409) and runs off the loop. Only
+    # allowlisted CLI verbs reach the device (see backend.devices.flipper), pulls
+    # are text-only and land in loot/flipper/, and nothing here transmits RF.
+    if flipper is not None:
+
+        def _with_lease(op: Callable[[], Any]) -> Any:
+            with manager.acquire(DeviceKind.FLIPPER, "flipper-api"):
+                return op()
+
+        def _require_arm_for_launch(line: str) -> None:
+            # A launched FAP can transmit (subbrute, replay, USB-HID...), so starting
+            # one is armed-gated exactly like any other TX. Checked here, not only
+            # on the named /launch route, so `loader open` via /cmd cannot bypass it.
+            if line.strip().startswith("loader open"):
+                try:
+                    manager.require_armed()
+                except NotArmed as exc:
+                    raise HTTPException(status_code=409, detail="not_armed") from exc
+
+        async def _flipper_op(op: Callable[[], Any]) -> Any:
+            try:
+                return await asyncio.to_thread(_with_lease, op)
+            except NotArmed as exc:
+                raise HTTPException(status_code=409, detail="not_armed") from exc
+            except DeviceBusy as exc:
+                raise HTTPException(status_code=409, detail="busy") from exc
+            except CommandNotAllowed as exc:
+                raise HTTPException(status_code=400, detail="not_allowed") from exc
+            except TruncatedResponse as exc:
+                raise HTTPException(status_code=502, detail="truncated") from exc
+            except TransportGone as exc:
+                raise HTTPException(status_code=503, detail="unplugged") from exc
+            except ValueError as exc:  # transport refused a control character
+                raise HTTPException(status_code=400, detail="not_allowed") from exc
+
+        @app.get("/api/flipper/info")
+        async def flipper_info() -> dict[str, Any]:
+            return {"info": await _flipper_op(flipper.info)}
+
+        @app.post("/api/flipper/ls", dependencies=[Depends(require_origin)])
+        async def flipper_ls(request: Request) -> dict[str, Any]:
+            body = await _json(request)
+            path = body.get("path")
+            if not isinstance(path, str):
+                raise HTTPException(status_code=400, detail="path_required")
+            return {"entries": await _flipper_op(lambda: flipper.list_dir(path))}
+
+        @app.post("/api/flipper/cmd", dependencies=[Depends(require_origin)])
+        async def flipper_cmd(request: Request) -> dict[str, Any]:
+            body = await _json(request)
+            line = body.get("line")
+            if not isinstance(line, str) or not line.strip():
+                raise HTTPException(status_code=400, detail="line_required")
+            _require_arm_for_launch(line)
+            lines, truncated = await _flipper_op(lambda: flipper.run(line))
+            return {"lines": lines, "truncated": truncated}
+
+        @app.post("/api/flipper/launch", dependencies=[Depends(require_origin)])
+        async def flipper_launch(request: Request) -> dict[str, Any]:
+            body = await _json(request)
+            name = body.get("app")
+            if not isinstance(name, str):
+                raise HTTPException(status_code=400, detail="app_required")
+            _require_arm_for_launch("loader open")
+            return {"ok": await _flipper_op(lambda: flipper.open_app(name))}
+
+        @app.post("/api/flipper/pull", dependencies=[Depends(require_origin)])
+        async def flipper_pull(request: Request) -> dict[str, Any]:
+            if loot_base is None:
+                raise HTTPException(status_code=503, detail="no_loot_dir")
+            body = await _json(request)
+            path = body.get("path")
+            if not isinstance(path, str):
+                raise HTTPException(status_code=400, detail="path_required")
+            lines = await _flipper_op(lambda: flipper.read_text(path))
+            name = path.rsplit("/", 1)[-1]
+            saved = await asyncio.to_thread(
+                save_flipper_pull, lines, name, base=Path(loot_base)
+            )
+            return {"saved": saved.relative_to(Path(loot_base)).as_posix(), "lines": len(lines)}
 
     # --- LAB: WPA crack (local compute, no TX, gated on real loot) -----------
     # Enabled strictly on real .hc22000 loot, never on radio presence. Not armed-

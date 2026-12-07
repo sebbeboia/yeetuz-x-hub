@@ -59,6 +59,28 @@ def save_wifi_loot(lines: list[str], label: str, *, base: Path) -> Path:
     return target
 
 
+def save_flipper_pull(lines: list[str], name: str, *, base: Path) -> Path:
+    """Write a text file pulled from the Flipper SD to ``<base>/flipper/<ts>-<slug>.txt``.
+
+    ``name`` is only used for the slug (the device path is never trusted as a
+    filesystem path). Collision-safe like the other loot writers.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    flipper_dir = Path(base) / "flipper"
+    flipper_dir.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
+    stem = f"{stamp}-{_slug(name)}"
+    target = flipper_dir / f"{stem}.txt"
+    n = 1
+    while target.exists():
+        target = flipper_dir / f"{stem}-{n}.txt"
+        n += 1
+    text = "".join(f"{_sanitize_line(line)}\n" for line in lines)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _FILE_MODE)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return target
+
+
 def _new_capture_dir(base: Path, label: str) -> Path:
     """Create a fresh ``<base>/wifi/<UTC ts>-<slug>`` dir (0700), suffix on clash.
 

@@ -102,6 +102,10 @@ if (typeof module !== "undefined" && module.exports) {
 // Each action is tagged recon | attack. "attack" (and transmit) actions are
 // gated by the ARMED state; recon stays available while DISARMED.
 var CATEGORIES = {
+  flipper: {
+    title: "Flipper",
+    groups: [], // bespoke console (buildFlipperPanel), not the generic action list
+  },
   wifi: {
     title: "WiFi",
     groups: [
@@ -304,6 +308,7 @@ var CATEGORY_DEVICE = {
   wifi: ["ESP", "MARAUDER"], // two radios under one tile: online if EITHER is up
   subghz: "FLIPPER",
   nfc: "FLIPPER",
+  flipper: "FLIPPER",
   hw: "PICO",
 };
 
@@ -553,6 +558,8 @@ function openDrilldown(categoryKey) {
     // WiFi has a live, backend-wired drill-down (scan / select / attack / loot),
     // with an ESP8266 <-> ESP32-Marauder source toggle.
     buildWifiPanel(body);
+  } else if (categoryKey === "flipper") {
+    buildFlipperPanel(body);
   } else if (categoryKey === "lab") {
     // LAB adds the loot-gated WPA crack control below the generic workbench.
     buildLabPanel(body, cat);
@@ -608,6 +615,203 @@ function buildGenericPanel(body, cat) {
 // control. The crack button is NOT an attack (it transmits nothing and is not
 // armed-gated) — it is enabled solely when STATE.crackable > 0 (real .hc22000
 // loot exists), driven by renderCrack().
+/* FLIPPER: operator console over the hub's allowlisted CLI (backend
+ * /api/flipper/*). Device-supplied text (file names, CLI output) is only ever
+ * written with textContent, never innerHTML. Nothing here transmits RF, so no
+ * ARMED gate applies; the backend refuses destructive verbs regardless. */
+var FLIPPER_ALLOWED_HINT =
+  "allowed: help, info, power info, storage info|list|stat|read, loader list|info|open|close";
+
+function flipperGet(path) {
+  return fetch(path, { cache: "no-store" }).then(function (r) {
+    return r
+      .json()
+      .catch(function () {
+        return {};
+      })
+      .then(function (data) {
+        return { ok: r.ok, status: r.status, data: data || {} };
+      });
+  });
+}
+
+function flipperLog(out, text) {
+  var line = document.createElement("div");
+  line.className = "flip-log__line";
+  line.textContent = text;
+  out.appendChild(line);
+  out.scrollTop = out.scrollHeight;
+}
+
+// Log a failed call as one line; returns true when the call succeeded.
+function flipperFailed(out, label, r) {
+  if (r.ok) return false;
+  var reason = (r.data && (r.data.detail || r.data.error)) || "HTTP " + r.status;
+  flipperLog(out, "! " + label + " failed: " + reason);
+  return true;
+}
+
+function flipperButton(text, cls, onClick) {
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "action " + cls;
+  btn.textContent = text;
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function buildFlipperPanel(body) {
+  var wrap = document.createElement("div");
+  wrap.className = "flip";
+
+  var out = document.createElement("div");
+  out.className = "flip-log";
+  out.setAttribute("aria-live", "polite");
+
+  var cwd = "/ext";
+  var pathLabel = document.createElement("div");
+  pathLabel.className = "flip-path";
+  pathLabel.textContent = cwd;
+
+  var listBox = document.createElement("div");
+  listBox.className = "flip-ls";
+
+  function join(dir, name) {
+    return dir.replace(/\/$/, "") + "/" + name;
+  }
+
+  function browse(path) {
+    cwd = path;
+    pathLabel.textContent = cwd;
+    wifiFetch("/api/flipper/ls", { path: cwd }).then(function (r) {
+      listBox.textContent = "";
+      if (flipperFailed(out, "ls " + cwd, r)) return;
+      if (cwd !== "/") {
+        var up = flipperButton("..", "action--recon", function () {
+          var idx = cwd.lastIndexOf("/");
+          browse(idx > 0 ? cwd.substring(0, idx) : "/");
+        });
+        listBox.appendChild(up);
+      }
+      var entries = Array.isArray(r.data.entries) ? r.data.entries : [];
+      entries.forEach(function (name) {
+        var row = document.createElement("div");
+        row.className = "flip-ls__row";
+        var label = document.createElement("span");
+        label.className = "flip-ls__name";
+        label.textContent = name;
+        row.appendChild(label);
+        if (name.slice(-1) === "/") {
+          var dir = name.slice(0, -1);
+          row.appendChild(
+            flipperButton("OPEN", "action--recon", function () {
+              browse(join(cwd, dir));
+            })
+          );
+        } else {
+          row.appendChild(
+            flipperButton("PULL", "action--recon", function () {
+              var file = join(cwd, name);
+              wifiFetch("/api/flipper/pull", { path: file }).then(function (p) {
+                if (flipperFailed(out, "pull " + name, p)) return;
+                flipperLog(out, "saved " + p.data.saved + " (" + p.data.lines + " lines)");
+              });
+            })
+          );
+        }
+        listBox.appendChild(row);
+      });
+      if (!entries.length) flipperLog(out, "(empty) " + cwd);
+    });
+  }
+
+  // Device info: read-only, one line per key.
+  var infoBtn = flipperButton("INFO", "action--recon", function () {
+    flipperGet("/api/flipper/info").then(function (r) {
+      if (flipperFailed(out, "info", r)) return;
+      var info = r.data.info || {};
+      Object.keys(info).forEach(function (k) {
+        flipperLog(out, k + ": " + info[k]);
+      });
+      if (!Object.keys(info).length) flipperLog(out, "no info (device silent?)");
+    });
+  });
+
+  var browseBtn = flipperButton("BROWSE SD", "action--recon", function () {
+    browse(cwd);
+  });
+
+  // Allowlisted raw CLI line.
+  var cmdInput = document.createElement("input");
+  cmdInput.type = "text";
+  cmdInput.className = "flip-input";
+  cmdInput.placeholder = "power info";
+  cmdInput.setAttribute("aria-label", "Flipper CLI command");
+  cmdInput.maxLength = 200;
+
+  function sendCmd() {
+    var line = cmdInput.value.trim();
+    if (!line) return;
+    flipperLog(out, "> " + line);
+    wifiFetch("/api/flipper/cmd", { line: line }).then(function (r) {
+      if (flipperFailed(out, "cmd", r)) return;
+      (r.data.lines || []).forEach(function (l) {
+        flipperLog(out, l);
+      });
+      if (r.data.truncated) flipperLog(out, "(output truncated)");
+    });
+    cmdInput.value = "";
+  }
+  var sendBtn = flipperButton("SEND", "action--recon", sendCmd);
+  cmdInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") sendCmd();
+  });
+
+  // Launch an installed FAP by name.
+  var appInput = document.createElement("input");
+  appInput.type = "text";
+  appInput.className = "flip-input";
+  appInput.placeholder = "app name";
+  appInput.setAttribute("aria-label", "Flipper app name to launch");
+  appInput.maxLength = 64;
+  var launchBtn = flipperButton("LAUNCH", "action--recon", function () {
+    var app = appInput.value.trim();
+    if (!app) return;
+    wifiFetch("/api/flipper/launch", { app: app }).then(function (r) {
+      if (flipperFailed(out, "launch " + app, r)) return;
+      flipperLog(out, "launched " + app);
+    });
+  });
+
+  var hint = document.createElement("div");
+  hint.className = "flip-hint";
+  hint.textContent = FLIPPER_ALLOWED_HINT;
+
+  var bar = document.createElement("div");
+  bar.className = "flip-bar";
+  bar.appendChild(infoBtn);
+  bar.appendChild(browseBtn);
+
+  var cmdRow = document.createElement("div");
+  cmdRow.className = "flip-row";
+  cmdRow.appendChild(cmdInput);
+  cmdRow.appendChild(sendBtn);
+
+  var appRow = document.createElement("div");
+  appRow.className = "flip-row";
+  appRow.appendChild(appInput);
+  appRow.appendChild(launchBtn);
+
+  wrap.appendChild(bar);
+  wrap.appendChild(pathLabel);
+  wrap.appendChild(listBox);
+  wrap.appendChild(cmdRow);
+  wrap.appendChild(appRow);
+  wrap.appendChild(hint);
+  wrap.appendChild(out);
+  body.appendChild(wrap);
+}
+
 function buildLabPanel(body, cat) {
   buildGenericPanel(body, cat);
 

@@ -115,3 +115,60 @@ def test_list_dir_rejects_parent_traversal():
     t = FakeTransport([])
     with pytest.raises(ValueError):
         FlipperAdapter(t).list_dir("/ext/../secret")
+
+
+# --- operator control: CLI allowlist, text pulls, app launch -----------------
+
+from backend.devices.flipper import CommandNotAllowed, TruncatedResponse  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["storage remove /ext/x", "storage format /ext", "update", "factory_reset",
+     "subghz tx 433920000", "storage write /ext/a", "storagex list /ext", ""],
+)
+def test_run_refuses_destructive_or_unknown_verbs(line):
+    t = FakeTransport([(line, ["should never be returned"])])
+    with pytest.raises(CommandNotAllowed):
+        FlipperAdapter(t).run(line)
+
+
+def test_run_allowed_verb_returns_lines():
+    t = FakeTransport([("power info", ["charge: 88"])])
+    lines, truncated = FlipperAdapter(t).run("power info")
+    assert lines == ["charge: 88"] and truncated is False
+
+
+def test_read_text_strips_size_header():
+    t = FakeTransport([("storage read /ext/nfc/card.nfc", ["Size: 12", "Filetype: X", "UID: 01"])])
+    assert FlipperAdapter(t).read_text("/ext/nfc/card.nfc") == ["Filetype: X", "UID: 01"]
+
+
+@pytest.mark.parametrize("path", ["/ext/fap/app.fap", "/ext/bm/a.bm", "/ext/x.png"])
+def test_read_text_refuses_binary_extensions(path):
+    t = FakeTransport([])
+    with pytest.raises(CommandNotAllowed):
+        FlipperAdapter(t).read_text(path)
+
+
+def test_read_text_rejects_traversal():
+    with pytest.raises(CommandNotAllowed):
+        FlipperAdapter(FakeTransport([])).read_text("/ext/../etc/passwd.txt")
+
+
+def test_read_text_truncated_raises_instead_of_partial(monkeypatch):
+    monkeypatch.setattr(flipper, "MAX_TEXT_LINES", 2)
+    t = FakeTransport([("storage read /ext/a.log", ["l1", "l2", "l3", "l4"])])
+    with pytest.raises(TruncatedResponse):
+        FlipperAdapter(t).read_text("/ext/a.log")
+
+
+@pytest.mark.parametrize("name", ["", "x;rm -rf", "a\nb", "../evil"])
+def test_open_app_rejects_bad_names(name):
+    with pytest.raises(CommandNotAllowed):
+        FlipperAdapter(FakeTransport([])).open_app(name)
+
+
+def test_open_app_sends_loader_open():
+    t = FakeTransport([("loader open Snake Game", ["started"])])
+    assert FlipperAdapter(t).open_app("Snake Game") is True
