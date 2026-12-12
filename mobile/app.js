@@ -2,7 +2,7 @@
  *
  * Talks to the same FastAPI hub as the kiosk dashboard, over the same
  * /api and /ws surface. Remote access is token-gated (Authorization: Bearer,
- * or ?token= on the WebSocket). Every gated action is still enforced on the
+ * or Sec-WebSocket-Protocol "yzx-auth, <token>" on the WebSocket). Every gated action is still enforced on the
  * server (ARMED + device lease); the UI only makes it easy to get it right.
  */
 (() => {
@@ -213,8 +213,8 @@
     closeSocket();
     if (!state.token) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${proto}://${location.host}/ws?token=${encodeURIComponent(state.token)}`;
-    const ws = new WebSocket(url);
+    // The token travels as a subprotocol, never in the URL (URLs end up in logs).
+    const ws = new WebSocket(`${proto}://${location.host}/ws`, ["yzx-auth", state.token]);
     state.ws = ws;
     ws.onopen = () => { state.wsBackoff = 1000; $("#conn").className = "dot ok"; };
     ws.onmessage = (ev) => {

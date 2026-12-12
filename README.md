@@ -223,9 +223,12 @@ Open `http://192.168.1.50:8080/m/` on the S23+ and log in with the token. The hu
 refuses to bind a non-loopback address unless `YEETUZX_TOKEN` is set.
 
 Notes:
-- With a token set, `/api/*` and `/ws` require it (`Authorization: Bearer …`, or
-  `?token=` on the WebSocket). Direct loopback clients (the kiosk) stay exempt; any
-  request carrying `X-Forwarded-For` / `Forwarded` must authenticate.
+- With a token set, `/api/*` and `/ws` require it (`Authorization: Bearer …` for
+  HTTP; `Sec-WebSocket-Protocol: yzx-auth, <token>` for the WebSocket, so the token
+  is never in a URL or an access log). Direct loopback clients (the kiosk) are exempt
+  from `/api` and `/ws` only. Any request carrying `X-Forwarded-For` / `Forwarded`
+  must authenticate. The interactive shell `/ws/term` always needs the token when one
+  is set, and refuses requests without an `Origin` header.
 - Service workers and "install to home screen" need a secure context. Plain
   `http://<LAN-IP>` gives the page and the login, but not offline caching. For a
   proper install, serve it over HTTPS, for example with `tailscale serve`, and

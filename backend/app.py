@@ -50,7 +50,7 @@ from backend.devices.transport import TransportGone
 from backend.loot import list_crackable, save_flipper_pull, save_wifi_loot
 from backend.marauder import MarauderRefused
 from backend.models import DeviceKind, PowerStatus
-from backend.remote_auth import TokenGate
+from backend.remote_auth import TokenGate, negotiated_subprotocol
 from backend.wifi import WifiRefused
 
 # Both radios refuse through a reason-carrying exception; _attack maps either.
@@ -599,7 +599,7 @@ def create_app(
         if not origin_allowed(websocket.headers.get("origin")):
             await websocket.close(code=1008)  # policy violation
             return
-        await websocket.accept()
+        await websocket.accept(subprotocol=negotiated_subprotocol(websocket.scope))
         # 1) Full snapshot up front so a fresh client renders immediately.
         await websocket.send_json({"type": "snapshot", **status_payload()})
         # 2) Then stream broadcasts via this client's own bounded queue.
@@ -632,13 +632,16 @@ def create_app(
 
         @app.websocket("/ws/term")
         async def ws_term(websocket: WebSocket) -> None:
-            if not origin_allowed(websocket.headers.get("origin")):
+            # A shell must come from a browser page we trust: refuse a missing
+            # Origin as well as a foreign one (non-browser clients send none).
+            origin = websocket.headers.get("origin")
+            if origin is None or not origin_allowed(origin):
                 await websocket.close(code=1008)
                 return
             if term_sessions["count"] >= MAX_TERMINALS:
                 await websocket.close(code=1013)  # try again later
                 return
-            await websocket.accept()
+            await websocket.accept(subprotocol=negotiated_subprotocol(websocket.scope))
             term_sessions["count"] += 1
             term = None
             try:

@@ -47,6 +47,8 @@ def _app(token=TOKEN):
         orbital_dir=MOBILE_DIR.parent / "orbital",
         mobile_dir=MOBILE_DIR,
         api_token=token,
+        # The shell route is only registered when a terminal factory exists.
+        terminal_factory=lambda: None,
     )
 
 
@@ -106,7 +108,7 @@ def test_mobile_dir_missing_does_not_break_boot(tmp_path):
 
 def test_remote_api_without_token_is_401():
     with _client(_app(), REMOTE) as c:
-        r = c.get("/api/status", headers=HOST)
+        r = c.get("/api/status", headers=dict(HOST))
         assert r.status_code == 401
         assert r.json() == {"error": "unauthorized"}
 
@@ -137,21 +139,53 @@ def test_remote_post_needs_token_too():
 def test_remote_websocket_without_token_is_refused():
     with _client(_app(), REMOTE) as c:
         with pytest.raises(WebSocketDisconnect) as exc:
-            with c.websocket_connect("/ws", headers=HOST):
+            with c.websocket_connect("/ws", headers=dict(HOST)):
                 pass
         assert exc.value.code == 1008
 
 
-def test_remote_websocket_with_query_token_streams_snapshot():
+def test_remote_websocket_with_subprotocol_token_streams_snapshot():
     with _client(_app(), REMOTE) as c:
-        with c.websocket_connect(f"/ws?token={TOKEN}", headers=HOST) as ws:
+        with c.websocket_connect(
+            "/ws", headers=dict(HOST), subprotocols=["yzx-auth", TOKEN]
+        ) as ws:
+            assert ws.accepted_subprotocol == "yzx-auth"
             assert ws.receive_json()["type"] == "snapshot"
+
+
+def test_websocket_token_in_query_string_is_refused():
+    # Query strings end up in access logs; the token must not be accepted there.
+    with _client(_app(), REMOTE) as c:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect(f"/ws?token={TOKEN}", headers=dict(HOST)):
+                pass
+        assert exc.value.code == 1008
+
+
+def test_shell_is_not_trusted_on_loopback_alone():
+    # /ws/term is an interactive shell: loopback must present the token too.
+    with _client(_app(), LOCAL) as c:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect("/ws/term", headers={**HOST, **ORIGIN}):
+                pass
+        assert exc.value.code == 1008
+
+
+def test_shell_refused_without_origin_even_with_token():
+    # Non-browser clients send no Origin; the shell does not accept them.
+    with _client(_app(), REMOTE) as c:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect(
+                "/ws/term", headers=dict(HOST), subprotocols=["yzx-auth", TOKEN]
+            ):
+                pass
+        assert exc.value.code == 1008
 
 
 def test_direct_loopback_stays_unauthenticated():
     # The kiosk dashboard runs on the Pi itself and must keep working.
     with _client(_app(), LOCAL) as c:
-        assert c.get("/api/status", headers=HOST).status_code == 200
+        assert c.get("/api/status", headers=dict(HOST)).status_code == 200
 
 
 def test_loopback_behind_a_proxy_must_authenticate():
@@ -163,13 +197,13 @@ def test_loopback_behind_a_proxy_must_authenticate():
 
 def test_static_frontend_is_not_guarded():
     with _client(_app(), REMOTE) as c:
-        assert c.get("/", headers=HOST).status_code == 200
+        assert c.get("/", headers=dict(HOST)).status_code == 200
 
 
 def test_no_token_configured_means_no_gate():
     # Default behaviour is unchanged: loopback-only, no token gate installed.
     with _client(_app(token=None), REMOTE) as c:
-        assert c.get("/api/status", headers=HOST).status_code == 200
+        assert c.get("/api/status", headers=dict(HOST)).status_code == 200
 
 
 def test_token_gate_rejects_empty_token():
