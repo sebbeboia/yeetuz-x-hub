@@ -172,3 +172,35 @@ def test_open_app_rejects_bad_names(name):
 def test_open_app_sends_loader_open():
     t = FakeTransport([("loader open Snake Game", ["started"])])
     assert FlipperAdapter(t).open_app("Snake Game") is True
+
+
+def test_probe_reads_firmware_version_from_info_device():
+    # Real Flipper firmware prints no "fw:" banner; the version lives in info device.
+    t = FakeTransport([
+        ("info device", [
+            "info device",
+            "hardware.model                : Flipper Zero",
+            "firmware.version              : 0.99.0",
+            "firmware.branch.name          : dev",
+        ]),
+    ])
+    assert FlipperAdapter(t).probe() == "0.99.0"
+
+
+def test_probe_none_when_info_has_no_model():
+    t = FakeTransport([("info device", ["info device", "something: else"])])
+    assert FlipperAdapter(t).probe() is None
+
+
+def test_list_dir_parses_tab_indented_flipper_entries():
+    # Real output: tab-indented entries, files carry a size token like "176935b".
+    t = FakeTransport([(
+        "storage list /ext",
+        [
+            "storage list /ext",
+            "\t[D] apps",
+            "\t[F] Manifest 176935b",
+            "\t[F] my file 4.5k",
+        ],
+    )])
+    assert FlipperAdapter(t).list_dir("/ext") == ["apps/", "Manifest", "my file"]

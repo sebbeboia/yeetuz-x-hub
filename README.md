@@ -201,3 +201,33 @@ From the repo root on the dev host:
 `tests/test_install_shellcheck.py` lints the provisioning scripts
 (`shellcheck`, falling back to `bash -n` if shellcheck is absent) and asserts
 the systemd unit and DSI snippet invariants. It does **not** touch the Pi.
+
+## Phone PWA (`/m/`)
+
+A mobile console for the same hub: Status, Flipper, ESP8266 WiFi and Marauder tabs,
+with the same ARM gate and scope rules as the kiosk. Source is in `mobile/`.
+
+Local only (default, kiosk-safe):
+
+    http://127.0.0.1:8080/m/
+
+Remote access from the phone (opt-in, token required):
+
+    export YEETUZX_TOKEN="$(openssl rand -hex 24)"   # keep this secret
+    export YEETUZX_BIND=192.168.1.50                  # the Pi's LAN address
+    export YEETUZX_HOSTS="192.168.1.50,yeetuz-x.local"
+    export YEETUZX_ORIGINS="http://192.168.1.50:8080"
+    .venv/bin/python backend/serve.py
+
+Open `http://192.168.1.50:8080/m/` on the S23+ and log in with the token. The hub
+refuses to bind a non-loopback address unless `YEETUZX_TOKEN` is set.
+
+Notes:
+- With a token set, `/api/*` and `/ws` require it (`Authorization: Bearer …`, or
+  `?token=` on the WebSocket). Direct loopback clients (the kiosk) stay exempt; any
+  request carrying `X-Forwarded-For` / `Forwarded` must authenticate.
+- Service workers and "install to home screen" need a secure context. Plain
+  `http://<LAN-IP>` gives the page and the login, but not offline caching. For a
+  proper install, serve it over HTTPS, for example with `tailscale serve`, and
+  add that host to `YEETUZX_HOSTS` and `YEETUZX_ORIGINS`.
+- Keep this to the Pi's LAN or a Tailscale tailnet. Do not port-forward it to the internet.

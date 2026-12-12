@@ -128,3 +128,36 @@ def test_register_refuses_held_device():
             m.register(DeviceKind.ESP, fake_ready_factory)
         # the live lock is untouched by the refused re-register
         assert m.status(DeviceKind.ESP).state is DeviceState.BUSY
+
+
+
+def test_sweep_lease_flags_silent_device_then_recovers():
+    # The liveness sweep holds the lease while probing: a silent device must end
+    # UNAVAILABLE (release must not restore READY), operator jobs must be refused
+    # both while the sweep holds the port and while the device is UNAVAILABLE,
+    # and a later answering sweep must bring the device back to READY.
+    from backend.devices.manager import DeviceBusy, DeviceManager
+    from backend.devices.transport import FakeTransport
+    from backend.models import DeviceKind, DeviceState
+
+    m = DeviceManager()
+    m.register(DeviceKind.FLIPPER, lambda: FakeTransport([]))
+
+    def api_refused() -> bool:
+        try:
+            m.acquire(DeviceKind.FLIPPER, "flipper-api")
+        except DeviceBusy:
+            return True
+        return False
+
+    # Silent sweep: probe finds nothing and flags the device.
+    with m.acquire(DeviceKind.FLIPPER, "monitor", allow_unavailable=True):
+        assert api_refused()
+        m.mark_unavailable(DeviceKind.FLIPPER)
+    assert m.status(DeviceKind.FLIPPER).state is DeviceState.UNAVAILABLE
+    assert api_refused()
+
+    # Answering sweep: nothing flagged, lease release restores READY.
+    with m.acquire(DeviceKind.FLIPPER, "monitor", allow_unavailable=True):
+        assert api_refused()
+    assert m.status(DeviceKind.FLIPPER).state is DeviceState.READY

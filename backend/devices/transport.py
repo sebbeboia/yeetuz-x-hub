@@ -48,8 +48,11 @@ class Transport(Protocol):
 
 
 class SerialTransport:
-    def __init__(self, port: str, baud: int = 115200) -> None:
+    def __init__(self, port: str, baud: int = 115200, eol: str = "\n") -> None:
         import serial  # imported here so FakeTransport works without pyserial
+        # Line terminator sent after each command. ESP firmware reads "\n";
+        # the Flipper CLI only executes a line ended by "\r" (LF is echoed, never run).
+        self._eol = eol
 
         self._serial = serial
         self._serial_error = serial.SerialException
@@ -98,7 +101,7 @@ class SerialTransport:
         _reject_control(s)
         self._require_open()
         try:
-            self._ser.write((s + "\n").encode("utf-8"))
+            self._ser.write((s + self._eol).encode("utf-8"))
         except self._serial_error as exc:
             raise TransportGone(str(exc)) from exc
 

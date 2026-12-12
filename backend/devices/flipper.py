@@ -19,7 +19,21 @@ MAX_READ_SECONDS = 2.0  # total wall-clock cap on one response, even if lines ke
 MAX_TEXT_LINES = 2000  # cap on one text pull so a huge file cannot wedge the hub
 
 _FW_LINE = re.compile(r"^fw:\s*(\S+)")
+
+
+def _parse_info(lines: list[str]) -> dict[str, str]:
+    """Parse ``info device`` key/value lines (``key : value``); echo and prompt lines are skipped."""
+    info: dict[str, str] = {}
+    for line in lines:
+        key, sep, value = line.partition(":")
+        if sep and " " not in key.strip():
+            info[key.strip()] = value.strip()
+    return info
+
+
 _STORAGE_ENTRY = re.compile(r"^\[([DF])\] (.+)$")
+# Size suffix the Flipper prints on files, e.g. "176935b", "4.5k", "12M".
+_SIZE_TOKEN = re.compile(r"\d+(?:\.\d+)?[bBkKmMgG]?")
 _APP_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]{0,63}")
 
 # Verbs the operator may send through the hub. Anything that writes, removes,
@@ -78,8 +92,18 @@ def _check_path(path: str) -> None:
 class FlipperAdapter:
     def __init__(self, transport: Transport) -> None:
         self._transport = transport
+        # Firmware version from the last successful `info device`. The liveness
+        # sweep runs every tick, so the heavy info dump is only sent when unknown.
+        self._firmware: str | None = None
 
     def probe(self) -> str | None:
+        """Liveness + firmware version, or None when the device is silent.
+
+        Real Flipper firmware (format 3.x) does not print a ``fw:`` banner. A
+        bare Enter only returns the ``>:`` prompt, so the version is read from
+        ``info device`` (``firmware.version``), which is the only reliable
+        source. The ``fw:`` banner is still honoured when a build emits one.
+        """
         self._transport.write_line("")  # bare enter wakes the CLI prompt
         lines, truncated = self._read_response()
         if truncated:
@@ -88,19 +112,27 @@ class FlipperAdapter:
             match = _FW_LINE.match(line)
             if match:
                 return match.group(1)
+        if self._firmware is not None:
+            if lines:
+                return self._firmware  # answered the wake and version already known
+            self._firmware = None  # silent: forget it, a replug may be different firmware
+            return None
+        self._transport.write_line("info device")
+        lines, truncated = self._read_response()
+        if truncated:
+            return None
+        info = _parse_info(lines)
+        if "hardware.model" in info and info.get("firmware.version"):
+            self._firmware = info["firmware.version"]
+            return self._firmware
         return None
 
     def info(self) -> dict[str, str]:
         self._transport.write_line("info device")
-        info: dict[str, str] = {}
         lines, truncated = self._read_response()
         if truncated:
             return {}
-        for line in lines:
-            key, sep, value = line.partition(":")
-            if sep:
-                info[key.strip()] = value.strip()
-        return info
+        return _parse_info(lines)
 
     def run(self, line: str) -> tuple[list[str], bool]:
         """Send one allowlisted CLI line; return (response lines, truncated)."""
@@ -143,7 +175,8 @@ class FlipperAdapter:
         if truncated:
             return []
         for line in lines:
-            match = _STORAGE_ENTRY.match(line)
+            # Entries arrive tab-indented ("\t[D] apps"); the command echo does not match.
+            match = _STORAGE_ENTRY.match(line.strip())
             if not match:
                 continue
             kind, rest = match.groups()
@@ -151,7 +184,7 @@ class FlipperAdapter:
                 names.append(rest + "/")
             else:
                 name, _, size = rest.rpartition(" ")
-                name = name if size.isdigit() else rest
+                name = name if _SIZE_TOKEN.fullmatch(size) else rest
                 if not name:
                     continue
                 names.append(name)

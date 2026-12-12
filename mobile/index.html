@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="nb">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0907">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="YEETUZ-X">
+  <title>YEETUZ-X Hub</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">YEETUZ-X<span>//HUB</span></div>
+    <div class="top-right">
+      <span id="conn" class="dot off" title="offline"></span>
+      <button id="armBtn" class="arm safe" type="button">SAFE</button>
+    </div>
+  </header>
+
+  <section id="auth" class="view" hidden>
+    <form id="authForm" class="card">
+      <h2>Logg inn på hub</h2>
+      <p class="muted">Skriv inn tokenet fra <code>YEETUZX_TOKEN</code> på Pi-en.</p>
+      <input id="tokenInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="token" required>
+      <button type="submit" class="btn primary">Koble til</button>
+      <p id="authErr" class="err" hidden></p>
+    </form>
+  </section>
+
+  <main id="app" hidden>
+    <section id="v-status" class="view">
+      <div class="card">
+        <h3>Enheter</h3>
+        <ul id="devices" class="list"></ul>
+      </div>
+      <div class="card row">
+        <div><h3>Strøm</h3><div id="power" class="muted">–</div></div>
+        <div><h3>Crack-fangster</h3><div id="crackable" class="big">0</div></div>
+      </div>
+      <div class="card">
+        <h3>Live-hendelser</h3>
+        <ul id="events" class="list small"></ul>
+      </div>
+    </section>
+
+    <section id="v-flipper" class="view" hidden>
+      <div class="card">
+        <h3>Flipper info</h3>
+        <pre id="flipperInfo" class="term">–</pre>
+        <button id="flipperRefresh" class="btn" type="button">Oppdater</button>
+      </div>
+      <div class="card">
+        <h3>CLI-kommando</h3>
+        <form id="flipperCmdForm" class="inline">
+          <input id="flipperCmd" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="f.eks. storage info /ext">
+          <button class="btn primary" type="submit">Kjør</button>
+        </form>
+        <pre id="flipperOut" class="term"></pre>
+      </div>
+      <div class="card">
+        <h3>Åpne app</h3>
+        <form id="flipperLaunchForm" class="inline">
+          <input id="flipperApp" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="appnavn">
+          <button class="btn" type="submit">Start</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="v-wifi" class="view" hidden>
+      <div class="card">
+        <h3>ESP8266 · WiFi</h3>
+        <div class="row-btns">
+          <button class="btn" data-act="wifi:scan" type="button">Skann</button>
+          <button class="btn" data-act="wifi:status" type="button">Status</button>
+          <button class="btn stop" data-act="wifi:stop" type="button">Stopp</button>
+        </div>
+        <ul id="wifiAps" class="list ap-list"></ul>
+        <div class="row-btns">
+          <button class="btn" data-act="wifi:select" type="button">Velg valgte</button>
+        </div>
+        <pre id="wifiOut" class="term"></pre>
+      </div>
+      <div class="card">
+        <h3>Angrep <span class="muted">(krever ARMED)</span></h3>
+        <div class="row-btns">
+          <button class="btn danger" data-act="wifi:deauth" data-confirm="Send deauth mot valgt mål?" type="button">Deauth</button>
+          <button class="btn danger" data-act="wifi:evil" data-confirm="Start evil twin?" type="button">Evil twin</button>
+          <button class="btn" data-act="wifi:beacon" data-confirm="Start beacon-flom?" type="button">Beacon</button>
+          <button class="btn" data-act="wifi:pnl" data-confirm="Start PNL-beacon?" type="button">PNL</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="v-marauder" class="view" hidden>
+      <div class="card">
+        <h3>ESP32 Marauder</h3>
+        <div class="row-btns">
+          <button class="btn" data-act="mar:scan" type="button">Skann</button>
+          <button class="btn" data-act="mar:select" type="button">Velg valgte</button>
+          <button class="btn stop" data-act="mar:stop" type="button">Stopp</button>
+        </div>
+        <ul id="marAps" class="list ap-list"></ul>
+        <pre id="marOut" class="term"></pre>
+      </div>
+      <div class="card">
+        <h3>Recon <span class="muted">(sender ikke)</span></h3>
+        <div class="row-btns">
+          <button class="btn" data-act="mar:wardrive" type="button">Wardrive</button>
+          <button class="btn" data-act="mar:monitor" type="button">Monitor</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Angrep <span class="muted">(krever ARMED)</span></h3>
+        <div class="row-btns">
+          <button class="btn danger" data-act="mar:deauth" data-confirm="Send deauth mot valgt mål?" type="button">Deauth</button>
+          <button class="btn danger" data-act="mar:handshake" data-confirm="Fang handshake (sender deauth)?" type="button">Handshake</button>
+          <button class="btn" data-act="mar:probe" data-confirm="Start probe-flom?" type="button">Probe</button>
+          <button class="btn" data-act="mar:beacon" data-confirm="Start beacon-flom?" type="button">Beacon</button>
+          <button class="btn" data-act="mar:rickroll" data-confirm="Start rickroll-beacon?" type="button">Rickroll</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs" id="tabs" hidden>
+    <button data-tab="status" class="active" type="button">Status</button>
+    <button data-tab="flipper" type="button">Flipper</button>
+    <button data-tab="wifi" type="button">WiFi</button>
+    <button data-tab="marauder" type="button">Marauder</button>
+  </nav>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

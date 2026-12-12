@@ -1,0 +1,14 @@
+{
+  "name": "YEETUZ-X Hub",
+  "short_name": "YEETUZ-X",
+  "description": "Phone console for the YEETUZ-X cyberdeck: Flipper, ESP32 Marauder, ESP8266.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0907",
+  "theme_color": "#0b0907",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

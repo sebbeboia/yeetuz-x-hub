@@ -192,3 +192,27 @@ def test_serial_transport_reset_input_clears_buffer_and_device(monkeypatch):
     assert stub.resets == 1
     assert t._buf == b""
     assert t.read_line(0.1) is None
+
+
+def test_serial_transport_default_eol_is_lf_and_flipper_uses_cr():
+    # Flipper CLI executes only lines ended by CR; ESP firmware expects LF.
+    import backend.devices.transport as transport_mod
+
+    class _Ser:
+        is_open = True
+        def __init__(self): self.written = []
+        def write(self, data): self.written.append(data)
+        def close(self): pass
+
+    class _Mod:
+        SerialException = OSError
+        def __init__(self, ser): self.ser = ser
+        def Serial(self, **kwargs): return self.ser
+
+    for eol, expected in (("\n", b"info device\n"), ("\r", b"info device\r")):
+        ser = _Ser()
+        t = object.__new__(transport_mod.SerialTransport)
+        t._serial = _Mod(ser); t._serial_error = OSError
+        t._port = "x"; t._baud = 115200; t._buf = b""; t._ser = ser; t._eol = eol
+        t.write_line("info device")
+        assert ser.written == [expected]

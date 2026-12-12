@@ -17,7 +17,7 @@ import asyncio
 import time
 from collections import deque
 
-from backend.devices.manager import DeviceManager
+from backend.devices.manager import DeviceBusy, DeviceManager
 from backend.devices.transport import TransportGone
 from backend.models import ApSighting, DeviceKind, DeviceState, MonitorEvent
 
@@ -69,23 +69,32 @@ class LiveMonitor:
             if status.state not in (DeviceState.READY, DeviceState.UNAVAILABLE):
                 # DISCONNECTED: nothing to poll (recovery handled above).
                 continue
+            # Hold the device lease for the whole poll. The serial port is shared
+            # with operator/API jobs; without the lease their commands and the
+            # sweep's reads interleave on the same line. If a job already holds
+            # it, skip this device for this sweep (the API gets its turn).
             try:
-                events.extend(await self._poll(kind, status.state, status.firmware, now, sweep_aps))
-            except TransportGone:
-                # PF-3: the device vanished mid-sweep -- drop it out and go on.
-                self._manager.on_disconnect(kind)
-            except Exception as exc:  # noqa: BLE001 - one device's fault must not blank the console
-                # A parse/logic fault is NOT a disconnect: isolate this device for
-                # this sweep (grey out its category) and keep sweeping the rest.
-                events.append(
-                    MonitorEvent(
-                        source=kind,
-                        kind="error",
-                        label="error",
-                        detail=str(exc),
-                        ts=now,
+                lease = self._manager.acquire(kind, "monitor", allow_unavailable=True)
+            except DeviceBusy:
+                continue
+            with lease:
+                try:
+                    events.extend(await self._poll(kind, status.state, status.firmware, now, sweep_aps))
+                except TransportGone:
+                    # PF-3: the device vanished mid-sweep -- drop it out and go on.
+                    self._manager.on_disconnect(kind)
+                except Exception as exc:  # noqa: BLE001 - one device's fault must not blank the console
+                    # A parse/logic fault is NOT a disconnect: isolate this device for
+                    # this sweep (grey out its category) and keep sweeping the rest.
+                    events.append(
+                        MonitorEvent(
+                            source=kind,
+                            kind="error",
+                            label="error",
+                            detail=str(exc),
+                            ts=now,
+                        )
                     )
-                )
 
         self._last_sweep_aps = sweep_aps
         for ap in sweep_aps:

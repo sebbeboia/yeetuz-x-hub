@@ -159,7 +159,10 @@ class DeviceManager:
         untouched so this can never disturb a held lease or a vanished device.
         """
         device = self._require(kind)
-        if device.state is DeviceState.READY:
+        # BUSY here means the liveness sweep holds the lease (acquire refuses
+        # an API/operator job on a held device), so it is safe to flag it; the
+        # lease release then keeps UNAVAILABLE rather than restoring READY.
+        if device.state in (DeviceState.READY, DeviceState.BUSY):
             device.state = DeviceState.UNAVAILABLE
 
     def mark_available(self, kind: DeviceKind) -> None:
@@ -180,12 +183,19 @@ class DeviceManager:
     def all_status(self) -> list[DeviceStatus]:
         return [self.status(kind) for kind in self._devices]
 
-    def acquire(self, kind: DeviceKind, job: str) -> Lease:
-        """Grant the device's lock to a job, or raise DeviceBusy if held."""
+    def acquire(self, kind: DeviceKind, job: str, *, allow_unavailable: bool = False) -> Lease:
+        """Grant the device's lock to a job, or raise DeviceBusy if held.
+
+        ``allow_unavailable`` is for the liveness sweep only: a present-but-silent
+        device must still be probed so it can recover to READY.
+        """
         device = self._require(kind)
         if device.locked:
             raise DeviceBusy(f"{kind.name} is already in use")
-        if device.state is not DeviceState.READY:
+        ready = {DeviceState.READY}
+        if allow_unavailable:
+            ready.add(DeviceState.UNAVAILABLE)
+        if device.state not in ready:
             # A DISCONNECTED/UNAVAILABLE device must never be marked BUSY: there
             # is nothing live to grant, so refuse rather than hand out a lock.
             raise DeviceBusy(
@@ -224,7 +234,7 @@ class DeviceManager:
             return
         device.locked = False
         if device.state is DeviceState.BUSY:
-            # Idempotent/no-clobber: never flip DISCONNECTED back to READY.
+            # Idempotent/no-clobber: never flip DISCONNECTED or UNAVAILABLE back to READY.
             device.state = DeviceState.READY
 
     def _require(self, kind: DeviceKind) -> _Device:

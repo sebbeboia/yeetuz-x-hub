@@ -43,8 +43,17 @@ from backend.wifi import WifiService
 
 logger = logging.getLogger(__name__)
 
-HOST = "127.0.0.1"
 PORT = 8080
+# Loopback by default: the kiosk dashboard is the only client. Remote access
+# (the phone PWA) is opt-in: set YEETUZX_BIND to the Pi's LAN address and
+# YEETUZX_TOKEN to a secret. Without a token a routable bind is refused.
+HOST = os.environ.get("YEETUZX_BIND", "127.0.0.1")
+API_TOKEN = os.environ.get("YEETUZX_TOKEN", "").strip() or None
+# Extra Host / Origin values the phone may use (comma-separated), e.g.
+# "yeetuz-x.local,192.168.1.50" and "http://192.168.1.50:8080".
+EXTRA_HOSTS = [h.strip() for h in os.environ.get("YEETUZX_HOSTS", "").split(",") if h.strip()]
+EXTRA_ORIGINS = [o.strip() for o in os.environ.get("YEETUZX_ORIGINS", "").split(",") if o.strip()]
+LOOPBACK_BINDS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Captured credentials land under the repo's loot/ dir (created on first write;
 # save_wifi_loot makes it 0700). Overridable so an operator can redirect it.
@@ -98,7 +107,7 @@ def _probe_identify() -> dict[DeviceKind, str]:
 
 
 def _register_serial(
-    manager: DeviceManager, kind: DeviceKind, port: str
+    manager: DeviceManager, kind: DeviceKind, port: str, eol: str = "\n"
 ) -> Transport | None:
     """Open one serial transport and register ``kind`` with it.
 
@@ -112,7 +121,7 @@ def _register_serial(
     holder: dict[str, Transport] = {}
 
     def factory() -> Transport:
-        transport = SerialTransport(port)
+        transport = SerialTransport(port, eol=eol)
         holder["transport"] = transport
         return transport
 
@@ -138,7 +147,9 @@ def build_app():
 
     esp_transport = _register_serial(manager, DeviceKind.ESP, esp_port)
     marauder_transport = _register_serial(manager, DeviceKind.MARAUDER, marauder_port)
-    flipper_transport = _register_serial(manager, DeviceKind.FLIPPER, FLIPPER_PORT)
+    flipper_transport = _register_serial(
+        manager, DeviceKind.FLIPPER, FLIPPER_PORT, eol="\r"  # Flipper CLI needs CR
+    )
 
     # Adapters only hold the transport; a None (absent device) is harmless
     # because the monitor skips any non-READY device before polling it.
@@ -161,10 +172,21 @@ def build_app():
         flipper=flipper,
         loot_base=LOOT_BASE,
         terminal_factory=PtyTerminal,
+        allowed_hosts=("127.0.0.1", "localhost", *EXTRA_HOSTS),
+        allowed_origins=(
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            *EXTRA_ORIGINS,
+        ),
+        api_token=API_TOKEN,
     )
 
 
 def main() -> None:
+    if HOST not in LOOPBACK_BINDS and not API_TOKEN:
+        raise SystemExit(
+            f"refusing to bind {HOST}: set YEETUZX_TOKEN before enabling remote access"
+        )
     uvicorn.run(build_app(), host=HOST, port=PORT)
 
 

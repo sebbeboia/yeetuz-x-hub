@@ -50,6 +50,7 @@ from backend.devices.transport import TransportGone
 from backend.loot import list_crackable, save_flipper_pull, save_wifi_loot
 from backend.marauder import MarauderRefused
 from backend.models import DeviceKind, PowerStatus
+from backend.remote_auth import TokenGate
 from backend.wifi import WifiRefused
 
 # Both radios refuse through a reason-carrying exception; _attack maps either.
@@ -86,6 +87,8 @@ DEFAULT_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 # Plan 4a: the baked ORBITAL // RECON globe (orbital/index.html, git-ignored,
 # generated on the dev host and copied to the Pi). Mounted only when present.
 DEFAULT_ORBITAL_DIR = Path(__file__).resolve().parent.parent / "orbital"
+# The phone PWA (installable, served under /m/). Separate from the 7" kiosk UI.
+DEFAULT_MOBILE_DIR = Path(__file__).resolve().parent.parent / "mobile"
 
 # Loopback origins the GUI is served from. Configurable via create_app.
 DEFAULT_ALLOWED_ORIGINS = ("http://127.0.0.1:8080", "http://localhost:8080")
@@ -174,6 +177,8 @@ def create_app(
     tick_interval: float = DEFAULT_TICK_INTERVAL,
     frontend_dir: Path | str = DEFAULT_FRONTEND_DIR,
     orbital_dir: Path | str = DEFAULT_ORBITAL_DIR,
+    mobile_dir: Path | str = DEFAULT_MOBILE_DIR,
+    api_token: str | None = None,
     allowed_origins: Iterable[str] = DEFAULT_ALLOWED_ORIGINS,
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_HOSTS,
     wifi_service=None,
@@ -286,6 +291,10 @@ def create_app(
     app = FastAPI(title="YEETUZ-X Hub", lifespan=lifespan)
     # DNS-rebinding defence: refuse Host headers outside the loopback allowlist.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
+    # Remote access only: when a token is configured, /api and /ws demand it.
+    # Added after TrustedHost so it runs first (outermost).
+    if api_token:
+        app.add_middleware(TokenGate, token=api_token)
 
     # The dashboard files must revalidate on every load, so a redeployed
     # app.js / theme.css is never shadowed by a stale browser cache (the kiosk
@@ -703,6 +712,10 @@ def create_app(
             StaticFiles(directory=str(orbital_path), html=True),
             name="orbital",
         )
+
+    mobile_path = Path(mobile_dir)
+    if mobile_path.is_dir():
+        app.mount("/m", StaticFiles(directory=str(mobile_path), html=True), name="mobile")
 
     frontend_path = Path(frontend_dir)
     if frontend_path.is_dir():
